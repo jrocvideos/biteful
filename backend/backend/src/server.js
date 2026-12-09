@@ -439,6 +439,7 @@ app.get("/api/orders", async (req, res) => {
     const query = `
       SELECT o.*,
         COALESCE(u.first_name || ' ' || LEFT(u.last_name,1) || '.', 'Customer') as customer_name,
+        r.name as restaurant_name,
         COALESCE(json_agg(json_build_object(
           'id', oi.id,
           'name', mi.name,
@@ -448,10 +449,11 @@ app.get("/api/orders", async (req, res) => {
         )) FILTER (WHERE oi.id IS NOT NULL), '[]') as items
       FROM orders o
       LEFT JOIN users u ON u.id = o.customer_id
+      LEFT JOIN restaurants r ON r.id = o.restaurant_id
       LEFT JOIN order_items oi ON oi.order_id = o.id
       LEFT JOIN menu_items mi ON mi.id = oi.menu_item_id
       ${where}
-      GROUP BY o.id, u.first_name, u.last_name
+      GROUP BY o.id, u.first_name, u.last_name, r.name
       ORDER BY o.created_at DESC LIMIT $` + paramIdx + `
     `;
     params.push(parseInt(limit));
@@ -911,38 +913,48 @@ app.get("/api/drivers/earnings/detail", auth, async (req, res) => {
 
 
 // ==================== LIVE STATS ====================
+// Real numbers only. "Today" is the Vancouver calendar day. If a part can't be read it comes back
+// as null (the dashboards show "—"); this route never invents numbers.
+const DONE_STATUSES = ["delivered", "cancelled", "canceled", "rejected", "refunded"];
+const VAN_MIDNIGHT = "(date_trunc('day', NOW() AT TIME ZONE 'America/Vancouver') AT TIME ZONE 'America/Vancouver')";
+const safeQuery = async (sql, params = []) => {
+  try { return (await pool.query(sql, params)).rows; }
+  catch (err) { console.error("[STATS]", err.message); return null; }
+};
 app.get("/api/stats", async (req, res) => {
-  try {
-    const [orders, drivers, restaurants] = await Promise.all([
-      pool.query("SELECT status, total FROM orders WHERE created_at > NOW() - INTERVAL '24 hours'"),
-      pool.query("SELECT COUNT(*) as count FROM drivers WHERE is_online = true"),
-      pool.query("SELECT COUNT(*) as count FROM restaurants WHERE is_active = true"),
-    ]);
-
-    const todayOrders = orders.rows;
-    const todayRevenue = todayOrders.filter(o => o.status === 'delivered').reduce((sum, o) => sum + parseFloat(o.total || 0), 0);
-    const ordersActive = todayOrders.filter(o => ['confirmed','preparing'].includes(o.status)).length;
-    const ordersReady = todayOrders.filter(o => o.status === 'ready_for_pickup').length;
-
-    res.json({
-      total_orders: todayOrders.length,
-      today_revenue: todayRevenue,
-      active_drivers: parseInt(drivers.rows[0]?.count || 0),
-      restaurants_signed: parseInt(restaurants.rows[0]?.count || 0),
-      orders_active: ordersActive,
-      orders_ready: ordersReady,
-    });
-  } catch (err) {
-    // Return mock data if DB tables don't exist yet
-    res.json({
-      total_orders: 42,
-      today_revenue: 1847.50,
-      active_drivers: 3,
-      restaurants_signed: 3,
-      orders_active: 2,
-      orders_ready: 1,
-    });
-  }
+  const [today, allTime, active, driversOnline, restaurants, hourly] = await Promise.all([
+    safeQuery(`SELECT COUNT(*)::int AS orders,
+                      COUNT(*) FILTER (WHERE status = 'delivered')::int AS delivered,
+                      COALESCE(SUM(total) FILTER (WHERE status = 'delivered'), 0)::float AS revenue
+               FROM orders WHERE created_at >= ${VAN_MIDNIGHT}`),
+    safeQuery(`SELECT COUNT(*)::int AS orders,
+                      COUNT(*) FILTER (WHERE status = 'delivered')::int AS delivered,
+                      COALESCE(SUM(total) FILTER (WHERE status = 'delivered'), 0)::float AS revenue
+               FROM orders`),
+    safeQuery(`SELECT COUNT(*)::int AS n FROM orders
+               WHERE created_at > NOW() - INTERVAL '24 hours' AND status <> ALL($1)`, [DONE_STATUSES]),
+    safeQuery(`SELECT COUNT(*)::int AS n FROM driver_locations WHERE is_online = true`),
+    safeQuery(`SELECT name FROM restaurants WHERE is_active = true ORDER BY name`),
+    safeQuery(`SELECT EXTRACT(HOUR FROM created_at::timestamptz AT TIME ZONE 'America/Vancouver')::int AS hour,
+                      COUNT(*)::int AS orders,
+                      COALESCE(SUM(total) FILTER (WHERE status = 'delivered'), 0)::float AS revenue
+               FROM orders WHERE created_at >= ${VAN_MIDNIGHT} GROUP BY 1 ORDER BY 1`),
+  ]);
+  const t = today?.[0], a = allTime?.[0];
+  res.json({
+    total_orders: t ? t.orders : null,
+    today_delivered: t ? t.delivered : null,
+    today_revenue: t ? t.revenue : null,
+    all_time_orders: a ? a.orders : null,
+    all_time_delivered: a ? a.delivered : null,
+    all_time_revenue: a ? a.revenue : null,
+    orders_active: active ? active[0].n : null,
+    active_drivers: driversOnline ? driversOnline[0].n : null,
+    restaurants_signed: restaurants ? restaurants.length : null,
+    restaurant_names: restaurants ? restaurants.map((r) => r.name) : [],
+    hourly: hourly || [],
+    generated_at: new Date().toISOString(),
+  });
 });
 
 
