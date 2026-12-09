@@ -12,7 +12,7 @@ import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 const sf = (n:any) => { const v=Number(n); return isNaN(v)?"0.00":v.toFixed(2); };
 
 /* ============ MOCK LIVE DATA ============ */
-const CGO_API_URL = 'https://boufet.com/cgo/api';
+const CGO_API_URL = 'https://api.boufet.com/api';
 
 const revenueData = [
   { time: '8am', revenue: 120, orders: 8 },
