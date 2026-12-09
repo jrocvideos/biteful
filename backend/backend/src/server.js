@@ -30,23 +30,41 @@ const io = new Server(httpServer, {
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "sk_test_placeholder");
 
-// Email transporter: SendGrid when SENDGRID_API_KEY is set on Railway, otherwise a Gmail app password
-const transporter = process.env.SENDGRID_API_KEY
-  ? nodemailer.createTransport({
-      host: "smtp.sendgrid.net",
-      port: 587,
-      secure: false,
-      auth: { user: "apikey", pass: process.env.SENDGRID_API_KEY },
-    })
-  : nodemailer.createTransport({
-      host: "smtp.gmail.com",
-      port: 587,
-      secure: false,
-      auth: {
-        user: process.env.NOTIFY_EMAIL_1 || "friendlyconcierge@protonmail.com",
-        pass: process.env.EMAIL_APP_PASSWORD || "",
-      },
+// ==================== EMAIL ====================
+// Railway's Hobby plan blocks outbound SMTP (ports 25/465/587), so email goes out over HTTPS:
+// RESEND_API_KEY (preferred) or SENDGRID_API_KEY. The sender is FROM_EMAIL and must be verified
+// with that provider. Throws on failure so callers can log the reason.
+const sendEmail = async ({ to, subject, html, text }) => {
+  const fromAddr = process.env.FROM_EMAIL || process.env.NOTIFY_EMAIL_1 || "friendlyconcierge@protonmail.com";
+  const recipients = String(to).split(",").map((t) => t.trim()).filter(Boolean);
+  if (process.env.RESEND_API_KEY) {
+    const r = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: `Boufet <${fromAddr}>`, to: recipients, subject, html, text }),
     });
+    if (!r.ok) throw new Error(`Resend ${r.status}: ${(await r.text()).slice(0, 300)}`);
+    return;
+  }
+  if (process.env.SENDGRID_API_KEY) {
+    const content = [];
+    if (text) content.push({ type: "text/plain", value: text });
+    if (html) content.push({ type: "text/html", value: html });
+    const r = await fetch("https://api.sendgrid.com/v3/mail/send", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${process.env.SENDGRID_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        personalizations: [{ to: recipients.map((email) => ({ email })) }],
+        from: { email: fromAddr, name: "Boufet" },
+        subject,
+        content,
+      }),
+    });
+    if (!r.ok) throw new Error(`SendGrid ${r.status}: ${(await r.text()).slice(0, 300)}`);
+    return;
+  }
+  throw new Error("No email service configured: set RESEND_API_KEY (or SENDGRID_API_KEY) and FROM_EMAIL on Railway");
+};
 
 // ==================== SECURITY SETTINGS ====================
 // JWT_SECRET must be set on Railway (same value on every backend service).
@@ -68,7 +86,7 @@ const sendVerificationEmail = async (user, verifyToken) => {
   const link = `${API_PUBLIC_URL}/api/auth/verify-email?token=${verifyToken}`;
   const name = escapeHtml(user.first_name || "there");
   try {
-    await transporter.sendMail({
+    await sendEmail({
       from: `"Boufet" <${MAIL_FROM}>`,
       to: user.email,
       subject: "Confirm your Boufet account",
@@ -137,7 +155,7 @@ const sendRestaurantAlert = async (raw) => {
     `,
   };
   try {
-    await transporter.sendMail(msg);
+    await sendEmail(msg);
     console.log("Restaurant alert sent to team");
   } catch (err) {
     console.error("Email error:", err.message);
@@ -299,7 +317,7 @@ app.post("/api/auth/forgot-password", async (req, res) => {
     );
     const link = `${API_PUBLIC_URL}/api/auth/reset-password?token=${token}`;
     const name = escapeHtml(user.first_name || "there");
-    transporter.sendMail({
+    sendEmail({
       from: `"Boufet" <${MAIL_FROM}>`,
       to: user.email,
       subject: "Reset your Boufet password",
