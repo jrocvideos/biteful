@@ -107,7 +107,8 @@ const sendRestaurantAlert = async (raw) => {
   const data = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, escapeHtml(v)]));
   const msg = {
     from: MAIL_FROM,
-    to: ["friendlyconcierge@protonmail.com", "yolandacantusa@gmail.com"].join(","),
+    // Team inbox for restaurant applications: set OPS_EMAIL on Railway (comma-separate several addresses)
+    to: process.env.OPS_EMAIL || "friendlyconcierge@protonmail.com",
     subject: `🍽️ New Restaurant Application — ${String(raw.restaurantName || "").slice(0, 100)}`,
     html: `
       <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto">
@@ -244,6 +245,122 @@ app.post("/api/auth/login", async (req, res) => {
   } catch (err) {
     console.error("[LOGIN]", err.message);
     res.status(400).json({ error: "Could not sign in. Please try again." });
+  }
+});
+
+// ==================== PASSWORD RESET ====================
+// Flow: "Forgot password?" on the sign-in page -> POST /api/auth/forgot-password
+//       -> email with a one-hour link -> GET /api/auth/reset-password (form page)
+//       -> POST /api/auth/reset-password (saves the new password).
+// Only a SHA-256 hash of the reset token is stored, so a database leak can't be used to reset passwords.
+const sha256 = (v) => crypto.createHash("sha256").update(String(v)).digest("hex");
+
+const resetPage = (body) => `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reset your Boufet password</title></head>
+<body style="font-family:Arial,sans-serif;background:#fafaf9;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0">
+<div style="width:100%;max-width:400px;padding:24px;text-align:center">${body}</div></body></html>`;
+
+const goToBoufet = `<a href="${APP_URL}/login" style="display:inline-block;margin-top:16px;background:#0d9488;color:white;padding:12px 24px;border-radius:10px;text-decoration:none;font-weight:bold">Go to sign in</a>`;
+
+const resetForm = (token, error) => resetPage(`
+<h1 style="color:#1c1917">Choose a new password</h1>
+${error ? `<p style="color:#b91c1c;background:#fee2e2;padding:10px;border-radius:8px">${escapeHtml(error)}</p>` : ""}
+<form method="POST" action="/api/auth/reset-password" style="text-align:left">
+<input type="hidden" name="token" value="${escapeHtml(token)}">
+<label style="display:block;margin:12px 0 4px;color:#44403c">New password (at least 6 characters)</label>
+<input type="password" name="password" required minlength="6" autocomplete="new-password" style="width:100%;box-sizing:border-box;padding:12px;border:1px solid #d6d3d1;border-radius:10px;font-size:16px">
+<label style="display:block;margin:12px 0 4px;color:#44403c">Confirm new password</label>
+<input type="password" name="confirm" required minlength="6" autocomplete="new-password" style="width:100%;box-sizing:border-box;padding:12px;border:1px solid #d6d3d1;border-radius:10px;font-size:16px">
+<button type="submit" style="width:100%;margin-top:20px;background:#0d9488;color:white;padding:14px;border:0;border-radius:10px;font-size:16px;font-weight:bold;cursor:pointer">Save new password</button>
+</form>`);
+
+const findResetUser = async (token) => {
+  if (!/^[a-f0-9]{64}$/.test(String(token || ""))) return null;
+  const r = await pool.query(
+    "SELECT id FROM users WHERE password_reset_hash = $1 AND password_reset_expires > NOW()",
+    [sha256(token)]
+  );
+  return r.rows[0] || null;
+};
+
+app.post("/api/auth/forgot-password", async (req, res) => {
+  const email = String(req.body.email || "").trim().toLowerCase();
+  // Same answer whether or not the account exists, so nobody can probe which emails are registered
+  const reply = { success: true, message: "If an account exists for that email, we've sent a password reset link. Check your inbox and spam folder." };
+  if (!EMAIL_RE.test(email)) return res.status(400).json({ error: "Please enter a valid email address" });
+  try {
+    const r = await pool.query("SELECT id, email, first_name, password_reset_sent_at FROM users WHERE LOWER(email) = $1", [email]);
+    const user = r.rows[0];
+    if (!user) return res.json(reply);
+    if (user.password_reset_sent_at && Date.now() - new Date(user.password_reset_sent_at).getTime() < 60000) return res.json(reply);
+    const token = crypto.randomBytes(32).toString("hex");
+    await pool.query(
+      "UPDATE users SET password_reset_hash = $1, password_reset_expires = NOW() + INTERVAL '1 hour', password_reset_sent_at = NOW() WHERE id = $2",
+      [sha256(token), user.id]
+    );
+    const link = `${API_PUBLIC_URL}/api/auth/reset-password?token=${token}`;
+    const name = escapeHtml(user.first_name || "there");
+    transporter.sendMail({
+      from: `"Boufet" <${MAIL_FROM}>`,
+      to: user.email,
+      subject: "Reset your Boufet password",
+      text: `Hi ${user.first_name || "there"},\n\nReset your Boufet password with this link (it works for 1 hour):\n${link}\n\nIf you didn't ask for this, ignore this email; your password stays the same.`,
+      html: `
+        <div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto">
+          <div style="background:#0d9488;padding:24px;border-radius:12px 12px 0 0"><h1 style="color:white;margin:0;font-size:22px">Reset your password</h1></div>
+          <div style="background:#f9fafb;padding:24px;border-radius:0 0 12px 12px;border:1px solid #e5e7eb">
+            <p style="font-size:16px;color:#111827">Hi ${name},</p>
+            <p style="font-size:15px;color:#374151">Someone asked to reset the password for your Boufet account.</p>
+            <p style="text-align:center;margin:28px 0"><a href="${link}" style="background:#0d9488;color:white;padding:14px 28px;border-radius:10px;text-decoration:none;font-weight:bold">Choose a new password</a></p>
+            <p style="font-size:13px;color:#6b7280">The link works for 1 hour. If you didn't ask for this, ignore this email; your password stays the same.</p>
+          </div>
+        </div>`,
+    }).then(() => console.log("[EMAIL] password reset sent to user", user.id))
+      .catch((err) => console.error("[EMAIL] password reset failed:", err.message));
+    res.json(reply);
+  } catch (err) {
+    console.error("[FORGOT PASSWORD]", err.message);
+    res.status(500).json({ error: "Something went wrong. Please try again." });
+  }
+});
+
+// The link in the email opens this page
+app.get("/api/auth/reset-password", async (req, res) => {
+  try {
+    const user = await findResetUser(req.query.token);
+    if (!user) return res.status(400).send(resetPage(`<div style="font-size:48px">&#9888;&#65039;</div><h1 style="color:#1c1917">This link has expired</h1><p style="color:#57534e">Reset links work for 1 hour and only once. Go to sign in and tap "Forgot password?" again.</p>${goToBoufet}`));
+    res.send(resetForm(String(req.query.token), null));
+  } catch (err) {
+    console.error("[RESET PAGE]", err.message);
+    res.status(500).send(resetPage(`<h1>Something went wrong</h1>${goToBoufet}`));
+  }
+});
+
+// The form on that page posts here (also accepts JSON: { token, newPassword })
+app.post("/api/auth/reset-password", express.urlencoded({ extended: false }), async (req, res) => {
+  const isForm = !req.is("application/json");
+  const token = String(req.body.token || "");
+  const password = String(req.body.password ?? req.body.newPassword ?? "");
+  const confirm = req.body.confirm === undefined ? password : String(req.body.confirm);
+  const fail = (code, msg) => isForm ? res.status(code).send(resetForm(token, msg)) : res.status(code).json({ error: msg });
+  try {
+    if (password.length < 6) return fail(400, "Password must be at least 6 characters");
+    if (password !== confirm) return fail(400, "Passwords do not match");
+    const user = await findResetUser(token);
+    if (!user) {
+      const msg = "This link has expired. Go to sign in and tap \"Forgot password?\" again.";
+      return isForm ? res.status(400).send(resetPage(`<h1 style="color:#1c1917">This link has expired</h1><p style="color:#57534e">${msg}</p>${goToBoufet}`)) : res.status(400).json({ error: msg });
+    }
+    const hash = await bcrypt.hash(password, 10);
+    await pool.query(
+      "UPDATE users SET password_hash = $1, password_reset_hash = NULL, password_reset_expires = NULL WHERE id = $2",
+      [hash, user.id]
+    );
+    console.log("[RESET PASSWORD] password changed for user", user.id);
+    if (!isForm) return res.json({ success: true, message: "Password updated. You can sign in now." });
+    res.send(resetPage(`<div style="font-size:48px">&#9989;</div><h1 style="color:#1c1917">Password updated</h1><p style="color:#57534e">Sign in with your new password.</p>${goToBoufet}`));
+  } catch (err) {
+    console.error("[RESET PASSWORD]", err.message);
+    fail(500, "Something went wrong. Please try again.");
   }
 });
 
@@ -974,7 +1091,10 @@ const ensureUserVerificationColumns = async () => {
       ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS email_verify_token VARCHAR(64),
       ADD COLUMN IF NOT EXISTS email_verify_sent_at TIMESTAMP,
-      ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMP`);
+      ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMP,
+      ADD COLUMN IF NOT EXISTS password_reset_hash VARCHAR(64),
+      ADD COLUMN IF NOT EXISTS password_reset_expires TIMESTAMP,
+      ADD COLUMN IF NOT EXISTS password_reset_sent_at TIMESTAMP`);
     console.log("[DB] users email-verification columns ready");
   } catch (err) {
     console.error("[DB] Failed to add email-verification columns:", err.message);
@@ -1267,41 +1387,6 @@ app.post('/api/orders/:id/status', async (req, res) => {
   }
 });
 
-
-// Forgot password
-app.post('/api/auth/forgot-password', async (req, res) => {
-  try {
-    const { email } = req.body;
-    if (!email) return res.status(400).json({ error: 'Email required' });
-    const userResult = await pool.query('SELECT id FROM users WHERE email = $1', [email.toLowerCase()]);
-    if (!userResult.rows[0]) return res.status(404).json({ error: 'No account found' });
-    const resetToken = require('crypto').randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + 3600000);
-    await pool.query(
-      'INSERT INTO password_reset_tokens (user_id, token, expires_at) VALUES ($1, $2, $3) ON CONFLICT (user_id) DO UPDATE SET token = $2, expires_at = $3',
-      [userResult.rows[0].id, resetToken, expiresAt]
-    );
-    res.json({ success: true, message: 'Reset email sent' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/auth/reset-password', async (req, res) => {
-  try {
-    const { token, newPassword } = req.body;
-    if (!token || !newPassword || newPassword.length < 6) return res.status(400).json({ error: 'Invalid input' });
-    const tokenResult = await pool.query('SELECT user_id FROM password_reset_tokens WHERE token = $1 AND expires_at > NOW()', [token]);
-    if (!tokenResult.rows[0]) return res.status(400).json({ error: 'Invalid or expired token' });
-    const bcrypt = await import('bcrypt');
-    const hashed = await bcrypt.hash(newPassword, 10);
-    await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hashed, tokenResult.rows[0].user_id]);
-    await pool.query('DELETE FROM password_reset_tokens WHERE user_id = $1', [tokenResult.rows[0].user_id]);
-    res.json({ success: true, message: 'Password reset' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
 
 httpServer.listen(PORT, () => {
   console.log(`Boufet API running on port ${PORT}`);

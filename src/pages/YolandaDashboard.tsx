@@ -89,29 +89,15 @@ const Calc = () => {
   );
 };
 
-const INVITE_CODE = 'BoufetTeam2026';
+// Team access is paused (Dec 2026, owner's decision). The old team login kept accounts and a
+// shared invite code inside this page and each browser, which anyone could read. Team access
+// returns with real accounts checked by the Boufet server.
+// Remove any team accounts saved in this browser by the old login.
+try { localStorage.removeItem('boufet_team'); } catch { /* storage unavailable */ }
 
-const getTeamAccounts = () => {
-  try { return JSON.parse(localStorage.getItem('boufet_team') || '[]'); } catch { return []; }
-};
+const PAUSED_MSG = 'Team access is paused while we move to secure accounts. Contact Jose for access.';
 
-const saveTeamAccounts = (accounts: any[]) => {
-  localStorage.setItem('boufet_team', JSON.stringify(accounts));
-};
-
-// Seed Yolanda's account if not exists
-const seedYolanda = () => {
-  const accounts = getTeamAccounts();
-  const existing = accounts.find((a: any) => a.email === 'yolandacantusa@gmail.com');
-  if (!existing) {
-    saveTeamAccounts([...accounts, { email: 'yolandacantusa@gmail.com', password: 'Boufet2026!', name: 'Yolanda Cantu', role: 'Co-Founder & Business Development Lead' }]);
-  } else if (existing.role !== 'Co-Founder & Business Development Lead') {
-    saveTeamAccounts(accounts.map((a: any) => a.email === 'yolandacantusa@gmail.com' ? { ...a, role: 'Co-Founder & Business Development Lead' } : a));
-  }
-};
-seedYolanda();
-
-const LoginScreen = ({ onLogin }: { onLogin: (name: string, role: string) => void }) => {
+const LoginScreen = (_props: { onLogin: (name: string, role: string) => void }) => {
   const [mode, setMode] = useState<'login'|'register'>('login');
   const [email, setEmail] = useState('');
   const [pass, setPass] = useState('');
@@ -121,22 +107,8 @@ const LoginScreen = ({ onLogin }: { onLogin: (name: string, role: string) => voi
   const [err, setErr] = useState('');
   const [show, setShow] = useState(false);
 
-  const attempt = () => {
-    const accounts = getTeamAccounts();
-    const found = accounts.find((a: any) => a.email.toLowerCase() === email.trim().toLowerCase() && a.password === pass);
-    if (found) { onLogin(found.name, found.role); }
-    else { setErr('Incorrect email or password.'); }
-  };
-
-  const register = () => {
-    if (invite !== INVITE_CODE) { setErr('Invalid invite code. Ask Jose for the team invite code.'); return; }
-    if (!name || !email || !pass || !role) { setErr('Please fill in all fields.'); return; }
-    if (pass.length < 6) { setErr('Password must be at least 6 characters.'); return; }
-    const accounts = getTeamAccounts();
-    if (accounts.find((a: any) => a.email.toLowerCase() === email.trim().toLowerCase())) { setErr('An account with this email already exists.'); return; }
-    saveTeamAccounts([...accounts, { email: email.trim().toLowerCase(), password: pass, name, role }]);
-    onLogin(name, role);
-  };
+  const attempt = () => { setErr(PAUSED_MSG); };
+  const register = () => { setErr(PAUSED_MSG); };
   return (
     <div className="min-h-screen bg-gray-950 flex items-center justify-center px-4">
       <div className="w-full max-w-sm">
@@ -144,6 +116,7 @@ const LoginScreen = ({ onLogin }: { onLogin: (name: string, role: string) => voi
           <div className="w-16 h-16 rounded-2xl bg-teal-600 flex items-center justify-center font-bold text-3xl mx-auto mb-4">B</div>
           <h1 className="text-2xl font-bold text-white">Boufet Business Hub</h1>
           <p className="text-gray-400 text-sm mt-1">{mode === 'login' ? 'Team Login' : 'Create Team Account'}</p>
+          <p className="text-yellow-400 text-xs mt-3 bg-yellow-500/10 border border-yellow-500/30 rounded-xl px-3 py-2">{PAUSED_MSG}</p>
         </div>
         <div className="bg-gray-900 border border-gray-800 rounded-2xl p-6 space-y-3">
           {mode === 'register' && (
