@@ -190,7 +190,8 @@ export const CTODashboard = () => {
     const now = new Date().getHours();
     const byHour = new Map((st?.hourly || []).map(h => [h.hour, h]));
     const out = [] as { time: string; revenue: number; orders: number }[];
-    for (let h = Math.min(8, now); h <= now; h++) {
+    const first = Math.min(8, now, ...(st?.hourly || []).map(h => h.hour));
+    for (let h = first; h <= now; h++) {
       const r = byHour.get(h); out.push({ time: hourLabel(h), revenue: r ? Number(r.revenue) : 0, orders: r ? r.orders : 0 });
     }
     return out;
