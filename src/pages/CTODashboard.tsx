@@ -1,36 +1,76 @@
 import { io } from 'socket.io-client';
-import { useLiveStats } from '../hooks/useLiveStats';
-import { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { useState, useEffect, useCallback } from 'react';
+import { motion } from 'framer-motion';
 import {
-  Terminal, Globe, GitBranch, AlertCircle, CheckCircle, Clock,
-  DollarSign, Users, TrendingUp, Bike, MapPin, Package, Zap,
-  BarChart2, Settings, X, ChevronRight, RefreshCw, XCircle,
-  Code, Layers, Shield, Database, Cpu, Activity
+  Globe, GitBranch, AlertCircle, CheckCircle,
+  DollarSign, Users, Bike, Package,
+  BarChart2, Settings, ChevronRight, RefreshCw,
+  Code, Layers, Shield, Cpu, Activity
 } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 const sf = (n:any) => { const v=Number(n); return isNaN(v)?"0.00":v.toFixed(2); };
 
-/* ============ MOCK LIVE DATA ============ */
-const CGO_API_URL = 'https://api.boufet.com/api';
+/* ============ LIVE DATA (api.boufet.com — no demo numbers) ============ */
+const API = 'https://api.boufet.com';
+const REPO = 'jrocvideos/biteful';
 
-const revenueData = [
-  { time: '8am', revenue: 120, orders: 8 },
-  { time: '10am', revenue: 340, orders: 22 },
-  { time: '12pm', revenue: 890, orders: 58 },
-  { time: '2pm', revenue: 620, orders: 41 },
-  { time: '4pm', revenue: 480, orders: 31 },
-  { time: '6pm', revenue: 1100, orders: 72 },
-  { time: '8pm', revenue: 940, orders: 61 },
-];
+type Stats = {
+  total_orders: number|null; today_delivered: number|null; today_revenue: number|null;
+  all_time_orders: number|null; all_time_delivered: number|null; all_time_revenue: number|null;
+  orders_active: number|null; active_drivers: number|null; restaurants_signed: number|null;
+  restaurant_names: string[]; hourly: { hour: number; orders: number; revenue: number }[];
+};
+type Commit = { hash: string; message: string; time: string };
 
-const commits = [
-  { hash: 'e3ebd74', message: 'force redeploy: Yolanda dashboard login fix', author: 'jrocvideos', time: '2h ago', status: 'success' },
-  { hash: 'fc0f414', message: 'feat: Peter CGO dashboard at /cgo', author: 'jrocvideos', time: '4h ago', status: 'success' },
-  { hash: 'af239f8', message: 'feat: multi-user team auth — Peter self-register', author: 'jrocvideos', time: '5h ago', status: 'success' },
-  { hash: '8d65917', message: 'fix: use local smoke2snack product images', author: 'jrocvideos', time: '8h ago', status: 'success' },
-  { hash: 'dd04ed3', message: 'fix: admin fee $2.09 + 8%, remove service fee line', author: 'jrocvideos', time: '12h ago', status: 'success' },
-];
+const dash = (v: any, fmt: (x: any) => string = String) => (v === null || v === undefined ? '—' : fmt(v));
+const money = (v: any) => `$${Number(v).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const ago = (iso: string) => {
+  const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (m < 60) return `${m}m ago`; const h = Math.round(m / 60); if (h < 48) return `${h}h ago`; return `${Math.round(h / 24)}d ago`;
+};
+const hourLabel = (h: number) => (h === 0 ? '12am' : h < 12 ? `${h}am` : h === 12 ? '12pm' : `${h - 12}pm`);
+const statusDot = (s: string) =>
+  ['incoming','pending','pending_payment','confirmed'].includes(s) ? 'bg-red-400 animate-pulse'
+  : s === 'preparing' ? 'bg-yellow-400'
+  : ['ready','ready_for_pickup'].includes(s) ? 'bg-teal-400'
+  : s === 'delivered' ? 'bg-emerald-500'
+  : ['cancelled','canceled','rejected'].includes(s) ? 'bg-gray-500' : 'bg-blue-400';
+
+const useCtoData = (enabled: boolean) => {
+  const [stats, setStats] = useState<Stats|null>(null);
+  const [orders, setOrders] = useState<any[]>([]);
+  const [commits, setCommits] = useState<Commit[]|null>(null);
+  const [online, setOnline] = useState(false);
+  const [error, setError] = useState('');
+  const [updated, setUpdated] = useState<Date|null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [s, o] = await Promise.all([
+        fetch(`${API}/api/stats`).then(r => { if (!r.ok) throw new Error(`stats ${r.status}`); return r.json(); }),
+        fetch(`${API}/api/orders?limit=8`).then(r => { if (!r.ok) throw new Error(`orders ${r.status}`); return r.json(); }),
+      ]);
+      setStats(s); setOrders(Array.isArray(o) ? o : []); setError(''); setUpdated(new Date());
+    } catch (e: any) { setError(e?.message || 'Could not reach api.boufet.com'); }
+  }, []);
+
+  useEffect(() => {
+    if (!enabled) return;
+    load();
+    const poll = setInterval(load, 20000);
+    const s = io(API, { transports: ['websocket', 'polling'] });
+    s.on('connect', () => { setOnline(true); s.emit('join_cgo'); load(); });
+    s.on('disconnect', () => setOnline(false));
+    s.on('new_order', load); s.on('order_update', load); s.on('job_taken', load);
+    fetch(`https://api.github.com/repos/${REPO}/commits?per_page=5`)
+      .then(r => (r.ok ? r.json() : Promise.reject()))
+      .then((list: any[]) => setCommits(list.map(c => ({ hash: c.sha.slice(0, 7), message: c.commit.message.split('\n')[0], time: ago(c.commit.author.date) }))))
+      .catch(() => setCommits([]));
+    return () => { clearInterval(poll); s.disconnect(); };
+  }, [enabled, load]);
+
+  return { stats, orders, commits, online, error, updated, reload: load };
+};
 
 const backlog = [
   { id: 'b1', title: 'Stripe Payments Integration', priority: 'critical', est: '3–4 days', tags: ['payments', 'backend'], notes: 'Wire real card processing. Currently mock UI only. Need Stripe secret key + webhook.' },
@@ -38,7 +78,9 @@ const backlog = [
   { id: 'b3', title: 'Google Maps API — Real Geocoding', priority: 'high', est: '1 day', tags: ['maps', 'frontend'], notes: 'Replace Leaflet hardcoded Vancouver coords with real customer address geocoding.' },
   { id: 'b4', title: 'Driver Vehicle Logic — Gas vs E-Bike', priority: 'high', est: '1 day', tags: ['backend', 'dispatch'], notes: 'Scooter/e-bike: max 1.7km, $1 less per delivery. Gas: no restriction. Wire in dispatch.' },
   { id: 'b5', title: 'Node.js Upgrade — 18 → 20', priority: 'medium', est: '30 min', tags: ['backend', 'devops'], notes: 'Railway showing Node 18 deprecation warning. Upgrade in Railway environment settings.' },
-  { id: 'b6', title: 'Restaurant Signup Email Notifications', priority: 'medium', est: '2 hrs', tags: ['backend', 'email'], notes: 'Nodemailer added to server.js. Need EMAIL_APP_PASSWORD in Railway env vars.' },
+  { id: 'b11', title: 'Real Team Logins — CTO / CGO / Biz', priority: 'high', est: '1 day', tags: ['security', 'backend'], notes: 'CTO password is checked in the browser and ships in the public code. Move to server-side accounts with roles.' },
+  { id: 'b12', title: 'Lock Down Public Order Endpoints', priority: 'high', est: '3 hrs', tags: ['security', 'backend'], notes: 'GET /api/orders and debug/seed routes are open to anyone. Require a staff token; move KDS PINs and secrets to env vars.' },
+  { id: 'b13', title: 'Verify boufet.com in Resend', priority: 'medium', est: '30 min', tags: ['email', 'dns'], notes: 'Emails work but send from onboarding@resend.dev. Add DNS records, then set FROM_EMAIL=hello@boufet.com.' },
   { id: 'b7', title: 'Stripe Identity — Driver ID Verification', priority: 'medium', est: '2 days', tags: ['payments', 'compliance'], notes: 'Required for vape delivery age verification. Stripe Identity API.' },
   { id: 'b8', title: 'Real-time Order Dispatch to Drivers', priority: 'medium', est: '2 days', tags: ['backend', 'websocket'], notes: 'Socket.io is wired. Need order → driver matching logic by zone + vehicle type.' },
   { id: 'b9', title: 'Restaurant Dashboard — Real Order Mgmt', priority: 'low', est: '3 days', tags: ['frontend', 'backend'], notes: 'RestaurantDashboard.tsx exists but uses mock data. Wire to real orders API.' },
@@ -51,12 +93,6 @@ const priorityConfig: Record<string, { color: string; bg: string }> = {
   medium: { color: 'text-yellow-400', bg: 'bg-yellow-500/10 border-yellow-500/30' },
   low: { color: 'text-blue-400', bg: 'bg-blue-500/10 border-blue-500/30' },
 };
-
-const drivers = [
-  { id: 'd1', name: 'Marco R.', status: 'delivering', lat: 49.2827, lng: -123.1207, order: 'JOB-2048', earnings: 87.50 },
-  { id: 'd2', name: 'Sarah T.', status: 'online', lat: 49.2700, lng: -123.1550, order: null, earnings: 42.00 },
-  { id: 'd3', name: 'David K.', status: 'delivering', lat: 49.2680, lng: -123.2460, order: 'JOB-2051', earnings: 123.00 },
-];
 
 /* ============ LOGIN ============ */
 const LoginScreen = ({ onLogin }: { onLogin: () => void }) => {
@@ -86,7 +122,7 @@ const LoginScreen = ({ onLogin }: { onLogin: () => void }) => {
 };
 
 /* ============ SYSTEM HEALTH ============ */
-const SystemHealth = () => {
+const SystemHealth = ({ socketOnline }: { socketOnline: boolean }) => {
   const [checking, setChecking] = useState(false);
   const [apiStatus, setApiStatus] = useState<'up'|'down'|'checking'>('up');
 
@@ -107,8 +143,9 @@ const SystemHealth = () => {
   const services = [
     { name: 'Vercel (Frontend)', status: 'up', url: 'boufet.com', note: 'Auto-deploys on push to main' },
     { name: 'Railway (Backend API)', status: apiStatus, url: 'api.boufet.com', note: 'Node.js + PostgreSQL + Socket.io' },
-    { name: 'PostgreSQL Database', status: 'up', url: 'Railway managed', note: 'Primary data store' },
-    { name: 'Socket.io (GPS)', status: 'up', url: 'api.boufet.com', note: 'Real-time driver tracking' },
+    { name: 'PostgreSQL Database', status: apiStatus, url: 'Railway managed', note: 'Primary data store' },
+    { name: 'Socket.io (live updates)', status: socketOnline ? 'up' : 'down', url: 'api.boufet.com', note: 'Pushes new orders and status changes' },
+    { name: 'Email (Resend)', status: 'up', url: 'resend.com', note: 'Sign-up confirmation + password reset — working since Dec 9' },
     { name: 'Stripe', status: 'pending', url: 'stripe.com', note: 'Not connected — test keys only' },
     { name: 'Google Maps API', status: 'pending', url: 'maps.googleapis.com', note: 'Not connected — using Leaflet fallback' },
   ];
@@ -143,39 +180,21 @@ const SystemHealth = () => {
 
 /* ============ MAIN DASHBOARD ============ */
 export const CTODashboard = () => {
-  const [liveRevenue, setLiveRevenue] = useState(0);
-  const [liveCommission, setLiveCommission] = useState(0);
-  const [liveOrders, setLiveOrders] = useState(0);
-  const [activeRestaurants, setActiveRestaurants] = useState(0);
-
-  useEffect(() => {
-    const s = io('wss://boufet.com/cgo/ws');
-    s.on('new_order', (order: any) => {
-      setLiveOrders(prev => prev + 1);
-      setLiveRevenue(prev => prev + (order.total || 0));
-      setLiveCommission(prev => prev + (order.total || 0) * 0.15);
-    });
-    s.on('order_status_change', ({ status, total }: any) => {
-      if (status === 'delivered') {
-        setLiveRevenue(prev => prev + (total || 0));
-        setLiveCommission(prev => prev + (total || 0) * 0.15);
-      }
-    });
-    fetch(`${CGO_API_URL}/orders`).then(r => r.json()).then((orders: any[]) => {
-      const delivered = orders.filter(o => o.status === 'delivered');
-      const totalRev = delivered.reduce((a, o) => a + (o.total || 0), 0);
-      setLiveRevenue(totalRev);
-      setLiveCommission(totalRev * 0.15);
-      setLiveOrders(orders.length);
-      setActiveRestaurants(new Set(orders.map(o => o.restaurantSlug)).size);
-    });
-    return () => { s.disconnect(); };
-  }, []);
   const [authed, setAuthed] = useState(false);
-  const liveStats = useLiveStats();
+  const live = useCtoData(authed);
+  const st = live.stats;
   const [tab, setTab] = useState<'overview'|'technical'|'backlog'|'team'|'drivers'>('overview');
   const [todos, setTodos] = useState(backlog);
   const [filter, setFilter] = useState<'all'|'critical'|'high'|'medium'|'low'>('all');
+  const chartData = (() => {
+    const now = new Date().getHours();
+    const byHour = new Map((st?.hourly || []).map(h => [h.hour, h]));
+    const out = [] as { time: string; revenue: number; orders: number }[];
+    for (let h = Math.min(8, now); h <= now; h++) {
+      const r = byHour.get(h); out.push({ time: hourLabel(h), revenue: r ? Number(r.revenue) : 0, orders: r ? r.orders : 0 });
+    }
+    return out;
+  })();
 
   if (!authed) return <LoginScreen onLogin={() => setAuthed(true)} />;
 
@@ -202,10 +221,12 @@ export const CTODashboard = () => {
             </div>
           </div>
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 px-3 py-1.5 bg-teal-500/10 border border-teal-500/30 rounded-lg">
-              <div className="w-2 h-2 rounded-full bg-teal-400 animate-pulse" />
-              <span className="text-xs text-teal-400 font-medium">{liveStats.connected ? '● Live Data' : '○ Demo Mode'}</span>
-            </div>
+            <button onClick={live.reload} title="Refresh now" className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border ${live.error ? 'bg-red-500/10 border-red-500/30' : 'bg-teal-500/10 border-teal-500/30'}`}>
+              <div className={`w-2 h-2 rounded-full ${live.error ? 'bg-red-400' : live.online ? 'bg-teal-400 animate-pulse' : 'bg-yellow-400'}`} />
+              <span className={`text-xs font-medium ${live.error ? 'text-red-400' : 'text-teal-400'}`}>
+                {live.error ? 'API unreachable' : live.online ? 'Live' : 'Live (polling)'}{live.updated ? ` · ${live.updated.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}` : ''}
+              </span>
+            </button>
             <div className="w-10 h-10 rounded-full bg-gradient-to-br from-teal-500 to-teal-700 flex items-center justify-center font-bold">JY</div>
           </div>
         </div>
@@ -222,10 +243,10 @@ export const CTODashboard = () => {
           {/* KPI row */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {[
-              { l: "Today's Revenue", v: `$${liveStats.todayRevenue.toLocaleString()}`, c: 'text-teal-400', I: DollarSign, sub: liveStats.connected ? '● Live' : 'Demo mode' },
-              { l: 'Orders Today', v: `${liveStats.totalOrders}`, c: 'text-blue-400', I: Package, sub: `${liveStats.ordersActive} active now` },
-              { l: 'Active Drivers', v: `${liveStats.activeDrivers}`, c: 'text-yellow-400', I: Bike, sub: 'GPS tracking live' },
-              { l: 'Restaurants Live', v: '3', c: 'text-emerald-400', I: Globe, sub: 'Papa Johns, Blue Water, Smoke2Snack' },
+              { l: "Today's Revenue", v: dash(st?.today_revenue, money), c: 'text-teal-400', I: DollarSign, sub: `Delivered orders · all-time ${dash(st?.all_time_revenue, money)}` },
+              { l: 'Orders Today', v: dash(st?.total_orders), c: 'text-blue-400', I: Package, sub: `${dash(st?.orders_active)} active · ${dash(st?.all_time_orders)} all-time` },
+              { l: 'Drivers Online', v: dash(st?.active_drivers), c: 'text-yellow-400', I: Bike, sub: 'From driver app check-ins' },
+              { l: 'Restaurants Live', v: dash(st?.restaurants_signed), c: 'text-emerald-400', I: Globe, sub: st?.restaurant_names?.length ? st.restaurant_names.slice(0, 3).join(', ') + (st.restaurant_names.length > 3 ? '…' : '') : '—' },
             ].map(({l,v,c,I,sub}) => (
               <div key={l} className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
                 <div className="flex justify-between mb-3"><p className="text-xs text-gray-400">{l}</p><I className={`w-4 h-4 ${c}`}/></div>
@@ -237,9 +258,9 @@ export const CTODashboard = () => {
 
           {/* Revenue chart */}
           <div className="bg-gray-900 border border-gray-800 rounded-2xl p-6">
-            <h3 className="font-bold mb-4">Today's Revenue + Orders</h3>
+            <h3 className="font-bold mb-4">Today's Revenue by Hour <span className="text-xs text-gray-500 font-normal">(delivered orders, Vancouver time)</span></h3>
             <ResponsiveContainer width="100%" height={200}>
-              <AreaChart data={[...revenueData, { time: "Live", revenue: liveRevenue, orders: liveOrders }]}>
+              <AreaChart data={chartData}>
                 <defs>
                   <linearGradient id="rev" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#0d9488" stopOpacity={0.3}/><stop offset="95%" stopColor="#0d9488" stopOpacity={0}/></linearGradient>
                 </defs>
@@ -256,12 +277,14 @@ export const CTODashboard = () => {
           <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
             <h3 className="font-bold mb-4 flex items-center gap-2"><Activity className="w-4 h-4 text-teal-400"/>Live Order Feed</h3>
             <div className="space-y-2">
-              {liveStats.recentOrders.map(o => (
+              {live.orders.length === 0 && <p className="text-sm text-gray-500 p-3">{live.error ? 'Could not load orders.' : 'No orders yet.'}</p>}
+              {live.orders.map((o: any) => (
                 <div key={o.id} className="flex items-center gap-3 p-3 bg-gray-800 rounded-xl">
-                  <div className={`w-2 h-2 rounded-full flex-shrink-0 ${o.status==='incoming'?'bg-red-400 animate-pulse':o.status==='preparing'?'bg-yellow-400':o.status==='ready'?'bg-teal-400':'bg-blue-400'}`}/>
-                  <span className="text-xs font-mono text-yellow-400">{o.orderNumber}</span>
-                  <span className="text-sm flex-1">{o.customerName} · {o.restaurantName}</span>
-                  <span className="text-xs text-gray-400">{o.status}</span>
+                  <div className={`w-2 h-2 rounded-full flex-shrink-0 ${statusDot(o.status)}`}/>
+                  <span className="text-xs font-mono text-yellow-400">{o.order_number || `#${String(o.id).slice(0, 8)}`}</span>
+                  <span className="text-sm flex-1 truncate">{o.customer_name || 'Customer'} · {o.restaurant_name || 'Restaurant'}</span>
+                  <span className="text-xs text-gray-500 hidden sm:inline">{o.created_at ? ago(o.created_at) : ''}</span>
+                  <span className="text-xs text-gray-400">{String(o.status || '').replace(/_/g, ' ')}</span>
                   <span className="text-xs font-bold text-teal-400">${sf(o.total)}</span>
                 </div>
               ))}
@@ -272,7 +295,9 @@ export const CTODashboard = () => {
           <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
             <h3 className="font-bold mb-4 flex items-center gap-2"><GitBranch className="w-4 h-4 text-teal-400"/>Recent GitHub Commits — main</h3>
             <div className="space-y-2">
-              {commits.map(c => (
+              {live.commits === null && <p className="text-sm text-gray-500 p-3">Loading…</p>}
+              {live.commits?.length === 0 && <p className="text-sm text-gray-500 p-3">Couldn't load from GitHub (the repo may be private). <a className="text-teal-400" href={`https://github.com/${REPO}/commits/main`} target="_blank" rel="noreferrer">Open on GitHub →</a></p>}
+              {live.commits?.map(c => (
                 <div key={c.hash} className="flex items-center gap-3 p-3 bg-gray-800 rounded-xl">
                   <CheckCircle className="w-4 h-4 text-teal-400 flex-shrink-0"/>
                   <code className="text-xs text-yellow-400 bg-gray-900 px-2 py-0.5 rounded font-mono flex-shrink-0">{c.hash}</code>
@@ -300,17 +325,18 @@ export const CTODashboard = () => {
 
         {/* TECHNICAL */}
         {tab==='technical' && <motion.div initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} className="space-y-6">
-          <SystemHealth />
+          <SystemHealth socketOnline={live.online} />
 
           {/* Env vars needed */}
           <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
             <h3 className="font-bold mb-4 flex items-center gap-2"><Settings className="w-4 h-4 text-yellow-400"/>Environment Variables — Action Required</h3>
             <div className="space-y-2">
               {[
-                { key: 'EMAIL_APP_PASSWORD', where: 'Railway', status: 'missing', note: 'Gmail app password for restaurant signup notifications' },
+                { key: 'RESEND_API_KEY', where: 'Railway', status: 'set', note: 'Email over HTTPS (Railway blocks SMTP). Replace the key that was pasted in chat.' },
+                { key: 'FROM_EMAIL', where: 'Railway', status: 'placeholder', note: 'Currently onboarding@resend.dev — switch to hello@boufet.com after domain is verified' },
                 { key: 'STRIPE_SECRET_KEY', where: 'Railway + Vercel', status: 'placeholder', note: 'Real Stripe key needed for payments to work' },
                 { key: 'GOOGLE_MAPS_API_KEY', where: 'Vercel', status: 'missing', note: 'Required for real geocoding + map accuracy' },
-                { key: 'JWT_SECRET', where: 'Railway', status: 'set', note: 'Auth token signing — currently using default' },
+                { key: 'JWT_SECRET', where: 'Railway', status: 'set', note: 'Auth token signing — rotated Dec 8' },
                 { key: 'DATABASE_URL', where: 'Railway', status: 'set', note: 'PostgreSQL connection string' },
               ].map(e => (
                 <div key={e.key} className="flex items-center gap-3 p-3 bg-gray-800 rounded-xl">
@@ -390,7 +416,7 @@ export const CTODashboard = () => {
           {/* Team members */}
           {[
             { name: 'Jose Yupangco', role: 'Co-Founder & CTO', url: 'boufet.com/cto', avatar: 'JY', focus: 'Platform architecture, backend, mobile APK, dev backlog', color: 'from-teal-600 to-teal-800' },
-            { name: 'Yolanda Cantu', role: 'Co-Founder & Business Development Lead', url: 'boufet.com/biz', avatar: 'YC', focus: 'Restaurant pipeline, sales scripts, KPIs, contact management', color: 'from-violet-600 to-violet-800' },
+            { name: 'Yolanda Cantu', role: 'Business Development — access paused', url: 'boufet.com/biz', avatar: 'YC', focus: 'Access paused by Jose (Dec 2026). Reassign only on his decision.', color: 'from-gray-600 to-gray-800' },
             { name: 'Peter', role: 'Chief Growth Officer', url: 'boufet.com/cgo', avatar: 'P', focus: 'Market expansion, corporate partnerships, investor KPIs, roadmap', color: 'from-orange-600 to-orange-800' },
           ].map(member => (
             <div key={member.name} className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
@@ -411,12 +437,12 @@ export const CTODashboard = () => {
             <h3 className="font-bold mb-4 flex items-center gap-2"><Activity className="w-4 h-4 text-teal-400"/>Combined Business KPIs</h3>
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               {[
-                ['Restaurants Signed', '3', 'text-teal-400'],
-                ['Restaurants in Pipeline', '43', 'text-blue-400'],
-                ['Meetings Booked', '2', 'text-yellow-400'],
-                ['Active Drivers', '3', 'text-orange-400'],
-                ['Orders Today', '42', 'text-emerald-400'],
-                ['Month 1 Target', '3/10', 'text-purple-400'],
+                ['Restaurants Live', dash(st?.restaurants_signed), 'text-teal-400'],
+                ['Drivers Online', dash(st?.active_drivers), 'text-orange-400'],
+                ['Orders Today', dash(st?.total_orders), 'text-emerald-400'],
+                ['Delivered (all-time)', dash(st?.all_time_delivered), 'text-blue-400'],
+                ['Revenue (all-time)', dash(st?.all_time_revenue, money), 'text-yellow-400'],
+                ['Active Now', dash(st?.orders_active), 'text-purple-400'],
               ].map(([l,v,c]) => (
                 <div key={l as string} className="bg-gray-800 rounded-xl p-4 text-center">
                   <p className="text-xs text-gray-400 mb-1">{l}</p>
@@ -430,34 +456,14 @@ export const CTODashboard = () => {
         {/* DRIVERS */}
         {tab==='drivers' && <motion.div initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} className="space-y-4">
           <div className="flex items-center justify-between mb-2">
-            <p className="text-gray-400 text-sm">Live driver GPS activity</p>
-            <div className="flex items-center gap-2 text-xs text-teal-400"><div className="w-2 h-2 rounded-full bg-teal-400 animate-pulse"/>{drivers.filter(d=>d.status==='delivering').length} on delivery</div>
+            <p className="text-gray-400 text-sm">Driver activity</p>
+            <div className="flex items-center gap-2 text-xs text-teal-400"><div className="w-2 h-2 rounded-full bg-teal-400 animate-pulse"/>{dash(st?.active_drivers)} online</div>
           </div>
 
-          {drivers.map(d => (
-            <div key={d.id} className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-3">
-                  <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold ${d.status==='delivering' ? 'bg-teal-600' : 'bg-gray-700'}`}>{d.name.split(' ').map(n=>n[0]).join('')}</div>
-                  <div>
-                    <p className="font-bold">{d.name}</p>
-                    <div className="flex items-center gap-1">
-                      <div className={`w-2 h-2 rounded-full ${d.status==='delivering' ? 'bg-teal-400 animate-pulse' : 'bg-yellow-400'}`}/>
-                      <span className={`text-xs ${d.status==='delivering' ? 'text-teal-400' : 'text-yellow-400'}`}>{d.status==='delivering' ? 'On Delivery' : 'Online — Waiting'}</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="text-right">
-                  <p className="font-bold text-teal-400">${sf(d.earnings)}</p>
-                  <p className="text-xs text-gray-500">Today</p>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="bg-gray-800 rounded-xl p-3"><p className="text-xs text-gray-400 mb-1">GPS</p><p className="text-xs font-mono text-teal-300">{Number(d.lat || 0).toFixed(4)}, {Number(d.lng || 0).toFixed(4)}</p></div>
-                <div className="bg-gray-800 rounded-xl p-3"><p className="text-xs text-gray-400 mb-1">Active Order</p><p className="text-xs font-mono text-yellow-300">{d.order || '— None'}</p></div>
-              </div>
-            </div>
-          ))}
+          <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
+            <p className="text-sm text-gray-300">Drivers online right now: <span className="font-bold text-teal-400">{dash(st?.active_drivers)}</span></p>
+            <p className="text-xs text-gray-500 mt-2">A per-driver list with live GPS needs a staff-only drivers endpoint on the API — it's in the backlog. No sample drivers are shown here.</p>
+          </div>
 
           <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
             <h3 className="font-bold mb-3 flex items-center gap-2"><Shield className="w-4 h-4 text-blue-400"/>Driver Vehicle Policy (Active)</h3>
