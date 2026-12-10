@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { MapPin, CreditCard, Clock, ChevronRight, Minus, Plus, Trash2, Tag, Bike, Shield, Star, TrendingDown, Info } from 'lucide-react';
+import { MapPin, CreditCard, Clock, ChevronRight, Minus, Plus, Trash2, Tag, Bike } from 'lucide-react';
 import { CartItem } from '../types';
 import { useAuth } from '../lib/auth';
 const sf = (n:any) => { const v=Number(n); return isNaN(v)?"0.00":v.toFixed(2); };
@@ -14,21 +14,12 @@ interface CheckoutPageProps {
   onClearCart: () => void;
 }
 
-const getAsapFee = (): number => {
-  const now = new Date();
-  const totalMinutes = now.getHours() * 60 + now.getMinutes();
-  if (totalMinutes >= 16 * 60 + 45 && totalMinutes <= 18 * 60 + 55) return 6.14;
-  if ((totalMinutes >= 7 * 60 && totalMinutes <= 9 * 60 + 30) || (totalMinutes >= 11 * 60 + 30 && totalMinutes <= 13 * 60 + 30)) return 5.69;
-  return 5.49;
+type QuoteLine = { key: string; label: string; amount: number; kind: 'fee' | 'tax' | 'tip' | 'discount' };
+type Quote = {
+  province: string; region: string; subtotal: number; lines: QuoteLine[]; total: number; tip: number;
+  options: Record<'asap' | 'standard' | 'schedule', { fee: number; label: string | null }>;
+  promo_applied: string | null; promo_error: string | null;
 };
-
-const getAsapLabel = (fee: number): string => {
-  if (fee === 6.14) return 'Peak rush pricing';
-  if (fee === 5.69) return 'Rush hour pricing';
-  return '';
-};
-
-const getStandardFee = (subtotal: number): number => subtotal * 0.02;
 
 export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClearCart }: CheckoutPageProps) => {
   const navigate = useNavigate();
@@ -40,11 +31,12 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
   const [scheduledTime, setScheduledTime] = useState('');
   const [tip, setTip] = useState(0.15);
   const [promoCode, setPromoCode] = useState('');
-  const [promoApplied, setPromoApplied] = useState(false);
+  const [appliedPromo, setAppliedPromo] = useState('');
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'card' | 'apple' | 'google'>('card');
   const [loading, setLoading] = useState(false);
   const [orderError, setOrderError] = useState<string | null>(null);
-  const [showSavingsBreakdown, setShowSavingsBreakdown] = useState(false);
   const [ageVerified, setAgeVerified] = useState(false);
   const [showAgeGate, setShowAgeGate] = useState(false);
 
@@ -56,21 +48,28 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
 
   const subtotal = total;
   const hasSmoke2Snack = items.some(item => item.restaurantName === 'Smoke2Snack');
-  const adminFee = subtotal * 0.12;
-  const asapFee = getAsapFee();
-  const deliveryFee = 8.29;
-  const standardFee = getStandardFee(subtotal);
-  const totalDelivery = deliveryTime === 'asap' ? deliveryFee + asapFee : deliveryTime === 'standard' ? deliveryFee + standardFee : deliveryFee;
-  const serviceFee = 0;
-  const tax = subtotal * 0.12;
-  const tipAmount = subtotal * tip;
-  const discount = promoApplied ? subtotal * 0.10 : 0;
-  const finalTotal = subtotal + adminFee + totalDelivery + serviceFee + tax + tipAmount - discount;
+  const tipAmount = Math.round(subtotal * tip * 100) / 100;
+  const quoteRestaurantId = items[0]?.restaurantId || '';
 
-  const uberDeliveryFee = 11.99;
-  const uberServiceFee = subtotal * 0.15;
-  const uberTotal = subtotal + uberDeliveryFee + uberServiceFee + tax + tipAmount - discount;
-  const totalSavings = uberTotal - finalTotal;
+  // All prices come from the server (per province). This page only shows them.
+  useEffect(() => {
+    if (!quoteRestaurantId || subtotal <= 0) { setQuote(null); return; }
+    const ctrl = new AbortController();
+    const t = setTimeout(() => {
+      const qs = new URLSearchParams({
+        restaurant_id: quoteRestaurantId, subtotal: String(subtotal), delivery_time: deliveryTime,
+        tip: String(tipAmount), promo: appliedPromo,
+      });
+      fetch(`https://api.boufet.com/api/pricing/quote?${qs}`, { signal: ctrl.signal })
+        .then(async r => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`); return d; })
+        .then((d: Quote) => { setQuote(d); setQuoteError(null); })
+        .catch(e => { if (e.name !== 'AbortError') { setQuote(null); setQuoteError(e.message || "Couldn't load prices"); } });
+    }, 250);
+    return () => { clearTimeout(t); ctrl.abort(); };
+  }, [quoteRestaurantId, subtotal, deliveryTime, tipAmount, appliedPromo]);
+
+  const finalTotal = quote?.total ?? 0;
+  const optionFee = (k: 'asap' | 'standard' | 'schedule') => quote?.options?.[k]?.fee ?? 0;
 
   const restaurantGroups = items.reduce((acc, item) => {
     if (!acc[item.restaurantId]) acc[item.restaurantId] = [];
@@ -93,12 +92,6 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
         unit_price: item.price,
       }));
 
-      const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-      const tax = subtotal * 0.12;
-      const deliveryFee = deliveryTime === 'asap' ? getAsapFee() : subtotal * 0.02;
-      const adminFee = subtotal * 0.12;
-      const tipAmount = subtotal * tip;
-
       const res = await fetch(`${API_BASE}/api/orders`, {
         method: 'POST',
         headers: {
@@ -108,13 +101,8 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
         body: JSON.stringify({
           restaurant_id: restaurantId,
           items: orderItems,
-          subtotal,
-          tax,
-          delivery_fee: 8.29,
-          asap_fee: deliveryFee,
-          service_fee: adminFee,
           tip: tipAmount,
-          total: finalTotal,
+          promo_code: appliedPromo || undefined,
           customer_address: address + (apt ? `, ${apt}` : ''),
           delivery_type: deliveryTime,
           customer_name: user?.first_name || user?.email || 'Customer',
@@ -143,8 +131,14 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
       }
 
       localStorage.setItem(`biteful-order-${orderId}`, JSON.stringify({
-        subtotal, deliveryFee: 8.29, asapFee: deliveryTime === 'asap' ? getAsapFee() : 0, adminFee, serviceFee,
-        tax, tip: tipAmount, total: finalTotal, items: orderItems,
+        subtotal, tip: tipAmount, total: data?.total ?? finalTotal, lines: data?.lines || quote?.lines || [], items: orderItems,
+        // older field names, kept for the order-tracking page
+        ...(() => {
+          const ls: QuoteLine[] = data?.lines || quote?.lines || [];
+          const amt = (k: string) => ls.filter(l => l.key === k).reduce((a, l) => a + l.amount, 0);
+          return { deliveryFee: amt('delivery_fee'), asapFee: amt('timing_fee'), adminFee: amt('service_fee') + amt('small_order_fee'), serviceFee: 0,
+                   tax: ls.filter(l => l.kind === 'tax').reduce((a, l) => a + l.amount, 0) };
+        })(),
       }));
 
       // Tell the backend payment is done, which pushes the order to the KDS.
@@ -233,40 +227,6 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
                     </div>
                   </div>
                 ))}
-                {totalSavings > 0 && (
-                  <motion.div initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} className="bg-green-50 border border-green-200 rounded-2xl p-4 mb-4">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 bg-green-500 rounded-xl flex items-center justify-center">
-                          <TrendingDown className="w-5 h-5 text-white" />
-                        </div>
-                        <div>
-                          <p className="font-bold text-green-800">You're saving ${sf(totalSavings)} vs UberEats</p>
-                          <p className="text-xs text-green-600">Lower fees, same great delivery</p>
-                        </div>
-                      </div>
-                      <button onClick={() => setShowSavingsBreakdown(!showSavingsBreakdown)} className="text-green-600 hover:text-green-800"><Info className="w-5 h-5" /></button>
-                    </div>
-                    {showSavingsBreakdown && (
-                      <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} className="mt-4 pt-4 border-t border-green-200">
-                        <div className="grid grid-cols-3 gap-2 text-xs font-semibold text-green-700 mb-2">
-                          <span>Fee</span><span className="text-center text-red-500">UberEats</span><span className="text-right text-green-600">Boufet</span>
-                        </div>
-                        <div className="grid grid-cols-3 gap-2 text-sm py-2 border-b border-green-100">
-                          <span className="text-green-800">Delivery</span>
-                          <span className="text-center text-red-500 line-through">${sf(uberDeliveryFee)}</span>
-                          <span className="text-right font-bold text-green-600">${sf(totalDelivery)}</span>
-                        </div>
-                        <div className="grid grid-cols-3 gap-2 text-sm py-2 border-b border-green-100">
-                        </div>
-                        <div className="grid grid-cols-3 gap-2 text-sm pt-2 font-bold">
-                          <span className="text-green-800">Total Saved</span><span></span>
-                          <span className="text-right text-green-600">${sf(totalSavings)}</span>
-                        </div>
-                      </motion.div>
-                    )}
-                  </motion.div>
-                )}
                 <button
                   onClick={() => { if (hasSmoke2Snack && !ageVerified) { setShowAgeGate(true); } else { setStep('delivery'); } }}
                   className="w-full py-4 bg-primary text-primary-foreground rounded-xl font-bold text-lg hover:bg-primary/90 transition-colors"
@@ -293,14 +253,14 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
                         <Clock className="w-6 h-6 mx-auto mb-2 text-primary" />
                         <p className="font-semibold">ASAP</p>
                         <p className="text-xs text-muted-foreground">~25–35 min</p>
-                        <p className="text-xs font-semibold text-primary mt-1">+${sf(asapFee)}</p>
-                        {getAsapLabel(asapFee) && <p className="text-[10px] text-orange-500 mt-0.5">{getAsapLabel(asapFee)}</p>}
+                        <p className="text-xs font-semibold text-primary mt-1">{optionFee('asap') > 0 ? `+$${sf(optionFee('asap'))}` : 'No extra fee'}</p>
+                        {quote?.options?.asap?.label && <p className="text-[10px] text-orange-500 mt-0.5">{quote.options.asap.label}</p>}
                       </button>
                       <button onClick={() => setDeliveryTime('standard')} className={`p-4 rounded-xl border-2 text-center transition-colors ${deliveryTime === 'standard' ? 'border-primary bg-primary/5' : 'border-border hover:bg-muted'}`}>
                         <Clock className="w-6 h-6 mx-auto mb-2 text-primary" />
                         <p className="font-semibold">Standard</p>
                         <p className="text-xs text-muted-foreground">~45–60 min</p>
-                        <p className="text-xs font-semibold text-primary mt-1">+${sf(standardFee)}</p>
+                        <p className="text-xs font-semibold text-primary mt-1">+${sf(optionFee('standard'))}</p>
                         <p className="text-[10px] text-muted-foreground mt-0.5">Shared delivery</p>
                       </button>
                       <button onClick={() => setDeliveryTime('schedule')} className={`p-4 rounded-xl border-2 text-center transition-colors ${deliveryTime === 'schedule' ? 'border-primary bg-primary/5' : 'border-border hover:bg-muted'}`}>
@@ -361,9 +321,8 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
                       </div>
                     </div>
                   )}
-                  <div className="flex items-center gap-2 p-3 bg-green-500/10 rounded-xl">
-                    <Shield className="w-5 h-5 text-green-500" />
-                    <p className="text-sm text-green-700">Your payment is secured with 256-bit encryption</p>
+                  <div className="p-3 bg-yellow-500/10 border border-yellow-500/30 rounded-xl">
+                    <p className="text-sm text-yellow-700">Test mode: cards are not charged yet. Online payment is being connected.</p>
                   </div>
                 </div>
                 {orderError && (
@@ -373,7 +332,7 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
                 )}
                 <div className="flex gap-3 mt-6">
                   <button onClick={() => setStep('delivery')} className="flex-1 py-3 border border-border rounded-xl font-medium hover:bg-muted">← Back</button>
-                  <button onClick={handlePlaceOrder} disabled={loading} className="flex-1 py-4 bg-primary text-primary-foreground rounded-xl font-bold text-lg hover:bg-primary/90 transition-colors disabled:opacity-70">
+                  <button onClick={handlePlaceOrder} disabled={loading || !quote} className="flex-1 py-4 bg-primary text-primary-foreground rounded-xl font-bold text-lg hover:bg-primary/90 transition-colors disabled:opacity-70">
                     {loading ? 'Placing Order...' : `Place Order • $${sf(finalTotal)}`}
                   </button>
                 </div>
@@ -390,64 +349,28 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
                     <Tag className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                     <input type="text" value={promoCode} onChange={(e) => setPromoCode(e.target.value)} placeholder="Promo code" className="w-full pl-9 pr-3 py-2 rounded-lg bg-muted border border-border text-sm focus:outline-none focus:ring-2 focus:ring-primary/50" />
                   </div>
-                  <button onClick={() => setPromoApplied(promoCode.length > 0)} className="px-4 py-2 bg-primary text-primary-foreground rounded-lg text-sm font-medium">Apply</button>
+                  <button onClick={() => setAppliedPromo(promoCode.trim().toUpperCase())} className="px-4 py-2 bg-primary text-primary-foreground rounded-lg text-sm font-medium">Apply</button>
                 </div>
-                {promoApplied && <p className="text-xs text-green-600 mt-1">✓ 10% discount applied</p>}
+                {quote?.promo_applied && <p className="text-xs text-green-600 mt-1">✓ {quote.promo_applied} applied</p>}
+                {appliedPromo && quote?.promo_error && <p className="text-xs text-red-500 mt-1">{quote.promo_error}</p>}
               </div>
               <div className="space-y-3 text-sm">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Item Subtotal</span>
                   <span>${sf(subtotal)}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Service Fee</span>
-                  <span className="font-medium">${sf(adminFee)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Delivery Fee</span>
-                  <div className="text-right">
-                    <span className="text-xs text-red-400 line-through mr-1">${sf(uberDeliveryFee)}</span>
-                    <span className="font-medium">${sf(deliveryFee)}</span>
+                {(quote?.lines || []).map(l => (
+                  <div key={l.key} className={`flex justify-between ${l.kind === 'discount' ? 'text-green-600' : ''}`}>
+                    <span className={l.kind === 'discount' ? '' : 'text-muted-foreground'}>{l.label}</span>
+                    <span className={l.kind === 'fee' ? 'font-medium' : ''}>{l.amount < 0 ? `-$${sf(-l.amount)}` : `$${sf(l.amount)}`}</span>
                   </div>
-                </div>
-                {deliveryTime === 'asap' && (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">
-                      ASAP Fee{getAsapLabel(asapFee) && <span className="ml-1 text-[10px] text-orange-500">({getAsapLabel(asapFee)})</span>}
-                    </span>
-                    <span className="font-medium">${sf(asapFee)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between">
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Tax (12% GST/PST)</span>
-                  <span>${sf(tax)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Driver Tip</span>
-                  <span>${sf(tipAmount)}</span>
-                </div>
-                {discount > 0 && (
-                  <div className="flex justify-between text-green-600">
-                    <span>Promo Discount</span>
-                    <span>-${sf(discount)}</span>
-                  </div>
-                )}
-                {totalSavings > 0 && (
-                  <div className="flex justify-between text-green-600 font-medium bg-green-50 rounded-lg px-2 py-1">
-                    <span className="flex items-center gap-1"><TrendingDown className="w-3 h-3" /> Saved vs UberEats</span>
-                    <span>-${sf(totalSavings)}</span>
-                  </div>
-                )}
+                ))}
+                {!quote && !quoteError && subtotal > 0 && <p className="text-xs text-muted-foreground">Calculating fees…</p>}
+                {quoteError && <p className="text-xs text-red-500">{quoteError}</p>}
                 <div className="border-t border-border pt-3 flex justify-between font-bold text-lg">
                   <span>Total</span>
-                  <span>${sf(finalTotal)}</span>
+                  <span>{quote ? `$${sf(finalTotal)}` : '—'}</span>
                 </div>
-              </div>
-              <div className="mt-4 p-3 bg-muted rounded-xl flex items-center gap-2 text-xs text-muted-foreground">
-                <Star className="w-4 h-4 text-yellow-500 fill-yellow-500" />
-                <span>Earn {Math.round((finalTotal || 0) * 0.05)} Boufet points with this order</span>
               </div>
             </div>
           </div>
