@@ -504,7 +504,7 @@ app.post("/api/orders", auth, async (req, res) => {
     // Driver pay: $0.35/km (50% of $0.70/km customer charge) + 40% of tip
     // Boufet charges customer $0.70/km, pays driver $0.35/km, keeps $0.35/km
     const driver_delivery = delivery_fee * 0.50;
-    const driver_tip = tip * 0.40;
+    const driver_tip = tip; // BC regulation (Sept 2024): 100% of customer tips go to the worker
     const driver_total = driver_delivery + driver_tip;
     const boufet_net = total - driver_total - commission_amount;
     
@@ -678,15 +678,8 @@ async function matchDriver(orderId) {
        WHERE o.id = $1`, [orderId]
     );
     const order = orderDetails.rows[0];
-    io.emit("new_job", {
-      order_id: orderId,
-      restaurant_name: order?.restaurant_name || "Restaurant",
-      restaurant_address: order?.restaurant_address || "",
-      customer_address: order?.customer_address || "",
-      total: order?.total || 0,
-      driver_pay: parseFloat(order?.driver_total || 8.50),
-      distance: "2.3 km",
-    });
+    const jobOrder = order ? await loadJobOrder(orderId) : null;
+    if (jobOrder) io.emit("new_job", jobPayloadFor(jobOrder));
       io.emit("order_update", { order_id: orderId, status: "driver_assigned", driver_id: driver.driver_id });
     }
   } catch (err) {
@@ -788,15 +781,7 @@ app.post("/api/orders/:id/status", async (req, res) => {
       );
       const order = orderResult.rows[0];
       if (order) {
-        const jobPayload = {
-          order_id: req.params.id,
-          restaurant_name: order.restaurant_name,
-          restaurant_address: order.restaurant_address || 'Vancouver, BC',
-          customer_address: order.customer_address,
-          total: parseFloat(order.total),
-          driver_pay: parseFloat(order.driver_total) || 8.50,
-          distance: '2.3 km',
-        };
+        const jobPayload = jobPayloadFor((await loadJobOrder(req.params.id)) || order);
         io.to('drivers_online').emit('new_job', jobPayload);
         io.emit('new_job', jobPayload);
         console.log('new_job emitted for order:', req.params.id);
@@ -850,19 +835,28 @@ app.get("/api/orders/:id/track", async (req, res) => {
 
 // ==================== DRIVER DASHBOARD ====================
 app.get("/api/drivers/earnings", auth, async (req, res) => {
+  // Vancouver calendar day/week. Pay = base + 100% of tips. Only delivered orders count.
   try {
-    const todayResult = await pool.query(
-      "SELECT COALESCE(SUM(driver_total),0) as earnings, COUNT(*) as trips FROM orders WHERE driver_id = $1 AND delivered_at >= CURRENT_DATE",
-      [req.user.id]
-    );
-    const weekResult = await pool.query(
-      "SELECT COALESCE(SUM(driver_total),0) as earnings, COUNT(*) as trips FROM orders WHERE driver_id = $1 AND delivered_at >= CURRENT_DATE - INTERVAL '7 days'",
-      [req.user.id]
-    );
-    res.json({
-      today: todayResult.rows[0],
-      week: weekResult.rows[0],
-    });
+    const mid = "(date_trunc('day', NOW() AT TIME ZONE 'America/Vancouver') AT TIME ZONE 'America/Vancouver')";
+    const sum = (where) => pool.query(
+      `SELECT COALESCE(SUM(COALESCE(driver_base_pay,0) + COALESCE(tip,0)),0)::float AS earnings,
+              COALESCE(SUM(COALESCE(driver_base_pay,0)),0)::float AS base,
+              COALESCE(SUM(COALESCE(tip,0)),0)::float AS tips,
+              COUNT(*)::int AS trips
+       FROM orders WHERE driver_id = $1 AND status = 'delivered' AND ${where}`, [req.user.id]);
+    const [today, week, lifetime, daily] = await Promise.all([
+      sum(`COALESCE(delivered_at, created_at) >= ${mid}`),
+      sum(`COALESCE(delivered_at, created_at) >= ${mid} - INTERVAL '6 days'`),
+      sum("TRUE"),
+      pool.query(
+        `SELECT to_char(COALESCE(delivered_at, created_at)::timestamptz AT TIME ZONE 'America/Vancouver', 'YYYY-MM-DD') AS day,
+                COALESCE(SUM(COALESCE(driver_base_pay,0) + COALESCE(tip,0)),0)::float AS earnings,
+                COUNT(*)::int AS trips
+         FROM orders WHERE driver_id = $1 AND status = 'delivered'
+           AND COALESCE(delivered_at, created_at) >= ${mid} - INTERVAL '6 days'
+         GROUP BY 1 ORDER BY 1`, [req.user.id]),
+    ]);
+    res.json({ today: today.rows[0], week: week.rows[0], lifetime: lifetime.rows[0], daily: daily.rows });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -874,10 +868,9 @@ app.get("/api/drivers/earnings/detail", auth, async (req, res) => {
     const period = req.query.period || 'today'; // today, week, month
     let dateFilter;
     switch (period) {
-      case 'today': dateFilter = "delivered_at >= CURRENT_DATE"; break;
-      case 'week': dateFilter = "delivered_at >= CURRENT_DATE - INTERVAL '7 days'"; break;
-      case 'month': dateFilter = "delivered_at >= CURRENT_DATE - INTERVAL '30 days'"; break;
-      default: dateFilter = "delivered_at >= CURRENT_DATE";
+      case 'week': dateFilter = "delivered_at >= " + VAN_MIDNIGHT + " - INTERVAL '6 days'"; break;
+      case 'month': dateFilter = "delivered_at >= " + VAN_MIDNIGHT + " - INTERVAL '29 days'"; break;
+      default: dateFilter = "delivered_at >= " + VAN_MIDNIGHT;
     }
     
     const result = await pool.query(
@@ -895,10 +888,10 @@ app.get("/api/drivers/earnings/detail", auth, async (req, res) => {
         orderId: order.id,
         restaurant: restResult.rows[0]?.name || 'Unknown',
         deliveryFee: order.delivery_fee,
-        deliveryEarned: order.delivery_fee * 0.565,
+        deliveryEarned: Number(order.driver_base_pay || 0),
         tip: order.tip,
-        tipEarned: order.tip * 0.40,
-        totalEarned: order.driver_total,
+        tipEarned: Number(order.tip || 0),
+        totalEarned: Number(order.driver_base_pay || 0) + Number(order.tip || 0),
         commissionTaken: order.commission_amount,
         deliveredAt: order.delivered_at
       };
@@ -911,6 +904,38 @@ app.get("/api/drivers/earnings/detail", auth, async (req, res) => {
   }
 });
 
+
+// ==================== DRIVER JOB OFFER ====================
+// One shape for every new_job event. Pay comes from the order row, never a placeholder.
+//   driver_pay = base pay (delivery share), tip = 100% of customer tip, total_pay = both.
+const jobPayloadFor = (order) => {
+  const base = Number(order.driver_base_pay ?? 0);
+  const tip = Number(order.tip ?? 0);
+  return {
+    id: order.id,
+    order_id: order.id,
+    restaurant_name: order.restaurant_name || null,
+    restaurant_address: order.restaurant_address || null,
+    customer_name: order.customer_name || null,
+    customer_address: order.customer_address || null,
+    total: Number(order.total ?? 0),
+    driver_pay: Math.round(base * 100) / 100,
+    tip: Math.round(tip * 100) / 100,
+    total_pay: Math.round((base + tip) * 100) / 100,
+    distance: null,
+    status: "available",
+  };
+};
+const loadJobOrder = async (orderId) => {
+  const r = await pool.query(
+    `SELECT o.*, r.name AS restaurant_name, r.address AS restaurant_address,
+            COALESCE(u.first_name || ' ' || LEFT(u.last_name,1) || '.', 'Customer') AS customer_name
+     FROM orders o
+     LEFT JOIN restaurants r ON r.id = o.restaurant_id
+     LEFT JOIN users u ON u.id = o.customer_id
+     WHERE o.id = $1`, [orderId]);
+  return r.rows[0] || null;
+};
 
 // ==================== LIVE STATS ====================
 // Real numbers only. "Today" is the Vancouver calendar day. If a part can't be read it comes back
@@ -1132,6 +1157,21 @@ const ensureUserVerificationColumns = async () => {
 };
 ensureUserVerificationColumns();
 
+// Driver pay = base + 100% of tips (BC rule). Earlier orders stored only 40% of the tip;
+// this corrects driver_total and the platform net on any row that still has the old split.
+const fixDriverTipShare = async () => {
+  try {
+    const r = await pool.query(`
+      UPDATE orders
+         SET driver_total = COALESCE(driver_base_pay,0) + COALESCE(tip,0),
+             biteful_net  = COALESCE(total,0) - (COALESCE(driver_base_pay,0) + COALESCE(tip,0)) - COALESCE(commission_amount,0)
+       WHERE driver_total IS DISTINCT FROM COALESCE(driver_base_pay,0) + COALESCE(tip,0)
+         AND driver_base_pay IS NOT NULL`);
+    if (r.rowCount) console.log(`[PAY] corrected driver pay (100% tips) on ${r.rowCount} orders`);
+  } catch (err) { console.error("[PAY] tip-share correction skipped:", err.message); }
+};
+fixDriverTipShare();
+
 // GET /api/driver/shift-status
 app.get('/api/driver/shift-status', auth, async (req, res) => {
   try {
@@ -1289,22 +1329,7 @@ app.post('/api/orders/:id/ready-for-pickup', async (req, res) => {
     io.emit('order_update', { order_id: orderId, status: 'ready', message: 'Ready for Pickup' });
 
     if (order.order_type === 'delivery' || !order.order_type) {
-      const jobPayload = {
-        id: orderId,
-        restaurant: order.restaurant_name || 'Restaurant',
-        restaurantAddress: order.restaurant_address || '',
-        restaurantLat: order.restaurant_lat || 49.2827,
-        restaurantLng: order.restaurant_lng || -123.1207,
-        customer: order.customer_name || 'Customer',
-        customerAddress: order.customer_address || '',
-        customerLat: order.customer_lat || 49.2827,
-        customerLng: order.customer_lng || -123.1207,
-        distance: '2.3 km',
-        earnings: 8.50,
-        tip: order.tip || 0,
-        total: order.total || 0,
-        status: 'available'
-      };
+      const jobPayload = jobPayloadFor((await loadJobOrder(orderId)) || order);
       activeOrders.set(orderId, jobPayload);
       io.to('drivers_online').emit('new_job', jobPayload);
       console.log('Emitted new_job for ' + orderId + ' to ' + onlineDrivers.size + ' drivers');
