@@ -472,47 +472,51 @@ app.post("/api/orders", auth, async (req, res) => {
   try {
     await client.query("BEGIN");
     
-    // Accept fee breakdown from frontend (validated)
-    let subtotal = parseFloat(req.body.subtotal) || 0;
-    const tax = parseFloat(req.body.tax) || 0;
-    const delivery_fee = parseFloat(req.body.delivery_fee) || 0;
-    const service_fee = parseFloat(req.body.service_fee) || 0;
-    const tip = parseFloat(req.body.tip) || 0;
-    const total = parseFloat(req.body.total) || (subtotal + tax + delivery_fee + service_fee + tip);
-    
-    // Validate subtotal against menu prices
+    // Prices come from the server, per province (see PRICING). Anything the browser sends for
+    // fees, tax or total is ignored.
     let calcSubtotal = 0;
     const orderItems = [];
     for (const item of items) {
       const menuResult = await client.query("SELECT price FROM menu_items WHERE id = $1", [item.menu_item_id]);
       if (menuResult.rows.length === 0) throw new Error("Menu item not found");
-      const price = menuResult.rows[0].price;
-      calcSubtotal += price * item.quantity;
-      orderItems.push({ ...item, unit_price: price });
+      const price = Number(menuResult.rows[0].price);
+      const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
+      calcSubtotal += price * qty;
+      orderItems.push({ ...item, quantity: qty, unit_price: price });
     }
-    
-    // Use frontend subtotal if within $1 of calculated (allows for rounding/promos)
-    if (Math.abs(subtotal - calcSubtotal) > 1.00) {
-      subtotal = calcSubtotal;
-    }
-    
-    // Get restaurant commission rate
-    const restResult = await client.query("SELECT commission_rate FROM restaurants WHERE id = $1", [restaurant_id]);
-    const commission = restResult.rows[0]?.commission_rate || 20.00;
-    const commission_amount = subtotal * (commission / 100);
-    
-    // Driver pay: $0.35/km (50% of $0.70/km customer charge) + 40% of tip
-    // Boufet charges customer $0.70/km, pays driver $0.35/km, keeps $0.35/km
-    const driver_delivery = delivery_fee * 0.50;
-    const driver_tip = tip; // BC regulation (Sept 2024): 100% of customer tips go to the worker
-    const driver_total = driver_delivery + driver_tip;
-    const boufet_net = total - driver_total - commission_amount;
-    
+
+    const restResult = await client.query("SELECT commission_rate, province FROM restaurants WHERE id = $1", [restaurant_id]);
+    if (!restResult.rows.length) throw new Error("Restaurant not found");
+    const province = restResult.rows[0].province || "BC";
+    const region = await getRegion(province);
+    const regionErr = regionProblem(region, province);
+    if (regionErr) { const e = new Error(regionErr); e.status = 422; throw e; }
+    const tipIn = parseFloat(req.body.tip) || 0;
+    const quote = priceQuote({ settings: region.settings, subtotal: calcSubtotal, deliveryTime: req.body.delivery_type, tip: tipIn, promoCode: req.body.promo_code });
+    if (quote.promo_error) { const e = new Error(quote.promo_error); e.status = 422; throw e; }
+
+    const subtotal = quote.subtotal;
+    const tax = quote.tax;
+    const delivery_fee = quote.delivery_fee;
+    const service_fee = round2(quote.service_fee + quote.timing_fee + quote.small_order_fee);
+    const tip = quote.tip;
+    const total = quote.total;
+
+    const commission = Number(restResult.rows[0].commission_rate ?? region.settings.commission_pct_default ?? 20);
+    const commission_amount = round2(subtotal * (commission / 100));
+
+    // Driver: their share of the delivery fee + 100% of the tip (BC law; not configurable).
+    const driver_delivery = quote.driver_base_pay;
+    const driver_tip = tip;
+    const driver_total = round2(driver_delivery + driver_tip);
+    // What Boufet keeps: customer total − restaurant payout (food − commission) − driver pay − tax owed to CRA.
+    const boufet_net = round2(total - (subtotal - commission_amount) - driver_total - tax);
+
     const orderId = uuidv4();
     await client.query(
-      `INSERT INTO orders (id, customer_id, restaurant_id, subtotal, tax, delivery_fee, service_fee, tip, total, driver_base_pay, driver_total, commission_amount, biteful_net, status, customer_address, customer_lat, customer_lng, special_instructions) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+      `INSERT INTO orders (id, customer_id, restaurant_id, subtotal, tax, delivery_fee, service_fee, tip, total, driver_base_pay, driver_total, commission_amount, biteful_net, status, customer_address, customer_lat, customer_lng, special_instructions, province, fee_breakdown) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
       [orderId, req.user.id, restaurant_id, subtotal, tax, delivery_fee, service_fee, tip, total,
-       driver_delivery, driver_total, commission_amount, boufet_net, "pending_payment", customer_address, customer_lat || 0, customer_lng || 0, special_instructions]
+       driver_delivery, driver_total, commission_amount, boufet_net, "pending_payment", customer_address, customer_lat || 0, customer_lng || 0, special_instructions, region.province, JSON.stringify({ lines: quote.lines, delivery_type: req.body.delivery_type || "asap", commission_pct: commission })]
     );
     
     for (const item of orderItems) {
@@ -558,10 +562,10 @@ app.post("/api/orders", auth, async (req, res) => {
       restaurant_id: restaurant_id,
     });
 
-    res.json({ order_id: orderId, total, status: "pending_payment" });
+    res.json({ order_id: orderId, total, status: "pending_payment", province: region.province, lines: quote.lines });
   } catch (err) {
-    await client.query("ROLLBACK");
-    res.status(500).json({ error: err.message });
+    await client.query("ROLLBACK").catch(() => {});
+    res.status(err.status || 500).json({ error: err.message });
   } finally {
     client.release();
   }
@@ -905,6 +909,174 @@ app.get("/api/drivers/earnings/detail", auth, async (req, res) => {
 });
 
 
+// ==================== PRICING (per province) ====================
+// Every customer charge is calculated HERE, per province, from the pricing_regions table.
+// The checkout page only displays what this returns; the order route recalculates it, so a
+// customer's browser can never set its own fees, tax or total.
+// Change a number: Railway → Postgres → Data → pricing_regions → edit that province's settings.
+// A province only takes orders when enabled = true AND its taxes and driver minimums are filled in.
+// Driver tips are NOT a setting: 100% of every tip goes to the driver (BC law, and our promise).
+const PROVINCES = {
+  AB: "Alberta", BC: "British Columbia", MB: "Manitoba", NB: "New Brunswick",
+  NL: "Newfoundland and Labrador", NS: "Nova Scotia", NT: "Northwest Territories", NU: "Nunavut",
+  ON: "Ontario", PE: "Prince Edward Island", QC: "Quebec", SK: "Saskatchewan", YT: "Yukon",
+};
+const BC_PRICING = {
+  timezone: "America/Vancouver",
+  currency: "CAD",
+  // BC: restaurant meals are PST-exempt; GST 5% applies to the food and to our fees (not to tips).
+  taxes: [{ code: "GST", label: "GST (5%)", rate: 0.05, applies_to: ["food", "fees"] }],
+  service_fee: { pct: 0.12, min: 0, max: null },
+  delivery_fee: 8.29,
+  rush_fees: [
+    { label: "Peak rush pricing", start: "16:45", end: "18:55", amount: 6.14 },
+    { label: "Rush hour pricing", start: "07:00", end: "09:30", amount: 5.69 },
+    { label: "Rush hour pricing", start: "11:30", end: "13:30", amount: 5.69 },
+  ],
+  standard_fee_pct: 0.02,
+  small_order: { threshold: 15, fee: 2.0 },
+  commission_pct_default: 20,
+  driver: { delivery_fee_share: 0.5, min_engaged_hourly: 21.90, min_per_km: 0.35 },
+  promos: {},
+  sources: [
+    "PST exemption for meals: gov.bc.ca PST exemptions",
+    "App-based worker minimums (120% of min wage engaged time, $0.35/km delivery, 100% tips): gov.bc.ca, in force Sept 3 2024",
+  ],
+};
+const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+
+const ensurePricingTables = async () => {
+  try {
+    await pool.query(`CREATE TABLE IF NOT EXISTS pricing_regions (
+      province TEXT PRIMARY KEY, name TEXT NOT NULL, enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      settings JSONB NOT NULL DEFAULT '{}'::jsonb, notes TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+    await pool.query(
+      `INSERT INTO pricing_regions (province, name, enabled, settings, notes) VALUES ('BC', $1, TRUE, $2, $3)
+       ON CONFLICT (province) DO NOTHING`,
+      [PROVINCES.BC, JSON.stringify(BC_PRICING), "Launch province. Verified Dec 2026."]);
+    for (const [code, name] of Object.entries(PROVINCES)) {
+      if (code === "BC") continue;
+      await pool.query(
+        `INSERT INTO pricing_regions (province, name, enabled, settings, notes) VALUES ($1, $2, FALSE, '{}'::jsonb, $3)
+         ON CONFLICT (province) DO NOTHING`,
+        [code, name, "Not launched. Fill in taxes (GST/HST/PST rules for restaurant food and for fees) and the province's gig-worker pay minimums, get them checked, then set enabled = true."]);
+    }
+    await pool.query("ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS province TEXT DEFAULT 'BC'");
+    await pool.query("UPDATE restaurants SET province = 'BC' WHERE province IS NULL");
+    await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS province TEXT");
+    await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS fee_breakdown JSONB");
+    console.log("[PRICING] regions ready");
+  } catch (err) { console.error("[PRICING] setup failed:", err.message); }
+};
+ensurePricingTables();
+
+let pricingCache = { at: 0, rows: new Map() };
+const getRegion = async (province) => {
+  if (Date.now() - pricingCache.at > 60000) {
+    const r = await pool.query("SELECT province, name, enabled, settings FROM pricing_regions");
+    pricingCache = { at: Date.now(), rows: new Map(r.rows.map((x) => [x.province, x])) };
+  }
+  return pricingCache.rows.get(String(province || "BC").toUpperCase()) || null;
+};
+const regionProblem = (region, province) => {
+  if (!region) return `Boufet isn't set up for ${province || "this area"} yet.`;
+  const s = region.settings || {};
+  if (!region.enabled) return `Boufet isn't delivering in ${region.name} yet.`;
+  if (!Array.isArray(s.taxes) || !s.taxes.length || s.delivery_fee == null || !s.driver) return `Pricing for ${region.name} isn't finished yet.`;
+  return null;
+};
+const minutesIn = (tz, date = new Date()) => {
+  const [h, m] = new Intl.DateTimeFormat("en-CA", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .format(date).split(":").map(Number);
+  return h * 60 + m;
+};
+const toMin = (hhmm) => { const [h, m] = String(hhmm).split(":").map(Number); return h * 60 + m; };
+
+// quote({ settings, subtotal, deliveryTime: 'asap'|'standard'|'schedule', tip, promoCode, category, now })
+const priceQuote = ({ settings: s, subtotal, deliveryTime = "asap", tip = 0, promoCode = "", category = "food", now = new Date() }) => {
+  const sub = round2(Math.max(0, Number(subtotal) || 0));
+  const lines = [];
+  const add = (key, label, amount, kind) => { const a = round2(amount); if (a !== 0) lines.push({ key, label, amount: a, kind }); return a; };
+
+  const sf = s.service_fee || {};
+  let service = sub * (Number(sf.pct) || 0);
+  if (sf.min != null) service = Math.max(service, Number(sf.min));
+  if (sf.max != null) service = Math.min(service, Number(sf.max));
+  const serviceFee = add("service_fee", "Service fee", service, "fee");
+
+  const deliveryFee = add("delivery_fee", "Delivery fee", Number(s.delivery_fee) || 0, "fee");
+
+  const mins = minutesIn(s.timezone || "America/Vancouver", now);
+  const rush = (s.rush_fees || []).find((r) => mins >= toMin(r.start) && mins <= toMin(r.end));
+  const options = {
+    asap: { fee: round2(rush ? rush.amount : 0), label: rush ? rush.label : null },
+    standard: { fee: round2(sub * (Number(s.standard_fee_pct) || 0)), label: "Shared delivery" },
+    schedule: { fee: 0, label: null },
+  };
+  const timing = options[deliveryTime] || options.asap;
+  const timingFee = add("timing_fee", deliveryTime === "standard" ? "Standard delivery" : deliveryTime === "schedule" ? "Scheduled delivery" : `ASAP${timing.label ? ` (${timing.label})` : ""}`, timing.fee, "fee");
+
+  const so = s.small_order || {};
+  const smallFee = sub > 0 && sub < Number(so.threshold || 0) ? add("small_order_fee", `Small order fee (under $${Number(so.threshold).toFixed(2)})`, Number(so.fee) || 0, "fee") : 0;
+
+  let discount = 0, promoError = null, promoApplied = null;
+  const code = String(promoCode || "").trim().toUpperCase();
+  if (code) {
+    const p = (s.promos || {})[code];
+    if (!p || p.active === false) promoError = "That promo code isn't valid.";
+    else if (p.min_subtotal && sub < Number(p.min_subtotal)) promoError = `This code needs a $${Number(p.min_subtotal).toFixed(2)} minimum.`;
+    else {
+      discount = p.pct ? sub * Number(p.pct) : Number(p.amount || 0);
+      if (p.max != null) discount = Math.min(discount, Number(p.max));
+      discount = Math.min(discount, sub);
+      promoApplied = code;
+      add("discount", `Promo ${code}`, -discount, "discount");
+    }
+  }
+
+  const fees = serviceFee + deliveryFee + timingFee + smallFee;
+  const taxableFood = Math.max(0, sub - discount);
+  let taxTotal = 0;
+  for (const t of s.taxes || []) {
+    const applies = t.applies_to || [];
+    const base = (applies.includes(category) ? taxableFood : 0) + (applies.includes("fees") ? fees : 0);
+    taxTotal += add(`tax_${t.code}`, t.label || t.code, base * Number(t.rate || 0), "tax");
+  }
+
+  const tipAmt = round2(Math.min(Math.max(0, Number(tip) || 0), 1000));
+  if (tipAmt) add("tip", "Driver tip (100% to your driver)", tipAmt, "tip");
+
+  const total = round2(sub - discount + fees + taxTotal + tipAmt);
+  const driverBase = round2(deliveryFee * (Number(s.driver?.delivery_fee_share) || 0));
+  return {
+    currency: s.currency || "CAD", subtotal: sub, lines, options,
+    service_fee: serviceFee, delivery_fee: deliveryFee, timing_fee: timingFee, small_order_fee: smallFee,
+    discount: round2(discount), tax: round2(taxTotal), tip: tipAmt, total,
+    promo_applied: promoApplied, promo_error: promoError,
+    driver_base_pay: driverBase, driver_total: round2(driverBase + tipAmt),
+  };
+};
+
+// GET /api/pricing/quote?restaurant_id=&subtotal=&delivery_time=&tip=&promo=
+app.get("/api/pricing/quote", async (req, res) => {
+  try {
+    const { restaurant_id, subtotal, delivery_time, tip, promo } = req.query;
+    let province = "BC", category = "food";
+    if (restaurant_id) {
+      const r = await pool.query("SELECT province FROM restaurants WHERE id = $1", [restaurant_id]).catch(() => ({ rows: [] }));
+      if (r.rows[0]?.province) province = r.rows[0].province;
+    }
+    const region = await getRegion(province);
+    const problem = regionProblem(region, province);
+    if (problem) return res.status(422).json({ error: problem, province });
+    const q = priceQuote({ settings: region.settings, subtotal, deliveryTime: delivery_time, tip, promoCode: promo, category });
+    res.json({ province: region.province, region: region.name, ...q });
+  } catch (err) {
+    console.error("[PRICING] quote failed:", err.message);
+    res.status(500).json({ error: "Couldn't calculate prices right now." });
+  }
+});
+
 // ==================== DRIVER JOB OFFER ====================
 // One shape for every new_job event. Pay comes from the order row, never a placeholder.
 //   driver_pay = base pay (delivery share), tip = 100% of customer tip, total_pay = both.
@@ -1164,10 +1336,11 @@ const fixDriverTipShare = async () => {
     const r = await pool.query(`
       UPDATE orders
          SET driver_total = COALESCE(driver_base_pay,0) + COALESCE(tip,0),
-             biteful_net  = COALESCE(total,0) - (COALESCE(driver_base_pay,0) + COALESCE(tip,0)) - COALESCE(commission_amount,0)
-       WHERE driver_total IS DISTINCT FROM COALESCE(driver_base_pay,0) + COALESCE(tip,0)
-         AND driver_base_pay IS NOT NULL`);
-    if (r.rowCount) console.log(`[PAY] corrected driver pay (100% tips) on ${r.rowCount} orders`);
+             biteful_net  = COALESCE(total,0) - (COALESCE(subtotal,0) - COALESCE(commission_amount,0)) - (COALESCE(driver_base_pay,0) + COALESCE(tip,0)) - COALESCE(tax,0)
+       WHERE driver_base_pay IS NOT NULL
+         AND (driver_total IS DISTINCT FROM COALESCE(driver_base_pay,0) + COALESCE(tip,0)
+          OR ROUND(biteful_net::numeric, 2) IS DISTINCT FROM ROUND((COALESCE(total,0) - (COALESCE(subtotal,0) - COALESCE(commission_amount,0)) - (COALESCE(driver_base_pay,0) + COALESCE(tip,0)) - COALESCE(tax,0))::numeric, 2))`);
+    if (r.rowCount) console.log(`[PAY] corrected driver pay (100% tips) and Boufet net on ${r.rowCount} orders`);
   } catch (err) { console.error("[PAY] tip-share correction skipped:", err.message); }
 };
 fixDriverTipShare();
