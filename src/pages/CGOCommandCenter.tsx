@@ -323,13 +323,26 @@ export function CGOCommandCenter() {
   }, [orders]);
 
   // ─── UPDATE ORDER STATUS ───
+  // The server only accepts POST with a verified login, so show the change only once it's saved.
   const updateStatus = async (id: string, status: string) => {
-    await fetch(`${API_URL}/api/orders/${id}/status`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status, updatedAt: new Date().toISOString() }),
-    });
-    setOrders(prev => prev.map(o => o.id === id ? { ...o, status } : o));
+    try {
+      const res = await fetch(`${API_URL}/api/orders/${id}/status`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${localStorage.getItem('boufet_token') || ''}`,
+        },
+        body: JSON.stringify({ status }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(`Status not changed: ${err.error || res.status}. Sign in with an admin account.`);
+        return;
+      }
+      setOrders(prev => prev.map(o => o.id === id ? { ...o, status } : o));
+    } catch {
+      alert('Status not changed: no connection to the server.');
+    }
   };
 
   // ─── EXPORT DATA ───
@@ -360,14 +373,14 @@ export function CGOCommandCenter() {
   return (
     <div className="min-h-screen bg-slate-950 text-white">
       {/* ─── TOP NAV ─── */}
-      <div className="bg-slate-900 px-4 py-3 flex items-center justify-between border-b border-slate-700 sticky top-0 z-50">
-        <div className="flex items-center gap-6">
+      <div className="bg-slate-900 px-3 sm:px-4 py-3 flex flex-wrap items-center justify-between gap-y-2 border-b border-slate-700 md:sticky md:top-0 z-50">
+        <div className="flex items-center gap-6 min-w-0">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-orange-500 to-red-600 flex items-center justify-center">
               <TrendingUp className="w-5 h-5 text-white" />
             </div>
             <span className="font-bold text-lg">Boufet CGO</span>
-            <span className="text-xs bg-orange-500/20 text-orange-400 px-2 py-0.5 rounded-full border border-orange-500/30">
+            <span className="hidden sm:inline text-xs bg-orange-500/20 text-orange-400 px-2 py-0.5 rounded-full border border-orange-500/30">
               Certified Growth Officer
             </span>
           </div>
@@ -388,7 +401,7 @@ export function CGOCommandCenter() {
           </nav>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           {/* Connection Status */}
           <div className={`flex items-center gap-1.5 px-2 py-1 rounded-full text-xs border ${
             connected 
@@ -432,6 +445,22 @@ export function CGOCommandCenter() {
             Export
           </button>
         </div>
+        {/* Mobile tabs: the desktop nav is hidden on small screens */}
+        <nav className="md:hidden w-full -mx-1 flex gap-1 overflow-x-auto">
+          {(['overview', 'orders', 'restaurants', 'growth', 'marketing'] as const).map(tab => (
+            <button
+              key={tab}
+              onClick={() => setActiveTab(tab)}
+              className={`shrink-0 px-3 py-2 rounded-lg text-sm font-medium ${
+                activeTab === tab
+                  ? 'bg-orange-500/20 text-orange-400 border border-orange-500/30'
+                  : 'text-slate-400'
+              }`}
+            >
+              {tab.charAt(0).toUpperCase() + tab.slice(1)}
+            </button>
+          ))}
+        </nav>
       </div>
 
       {/* ─── OVERVIEW TAB ─── */}
@@ -540,7 +569,13 @@ export function CGOCommandCenter() {
               </h3>
               <span className="text-xs text-slate-500">{filteredOrders.length} orders</span>
             </div>
-            <div className="overflow-x-auto">
+            <div className="md:hidden divide-y divide-slate-700/50">
+              {filteredOrders.slice(0, 20).map(o => (
+                <MobileOrderCard key={o.id} o={o} restaurantName={restaurantDisplayName(o.restaurantSlug)} onStatus={updateStatus} />
+              ))}
+              {filteredOrders.length === 0 && <div className="p-6 text-center text-sm text-slate-500">No orders yet</div>}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="bg-slate-700/50 text-slate-400 text-xs uppercase">
                   <tr>
@@ -602,7 +637,13 @@ export function CGOCommandCenter() {
                 <span className="text-xs text-slate-400">{filteredOrders.length} orders</span>
               </div>
             </div>
-            <div className="overflow-x-auto">
+            <div className="md:hidden divide-y divide-slate-700/50">
+              {filteredOrders.map(o => (
+                <MobileOrderCard key={o.id} o={o} restaurantName={restaurantDisplayName(o.restaurantSlug)} onStatus={updateStatus} />
+              ))}
+              {filteredOrders.length === 0 && <div className="p-6 text-center text-sm text-slate-500">No orders yet</div>}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="bg-slate-700/50 text-slate-400 text-xs uppercase">
                   <tr>
@@ -979,6 +1020,39 @@ function MetricRow({ label, value }: { label: string; value: string }) {
     <div className="flex items-center justify-between py-2 border-b border-slate-700/50 last:border-0">
       <span className="text-sm text-slate-400">{label}</span>
       <span className="text-sm font-bold">{value}</span>
+    </div>
+  );
+}
+
+// ─── MOBILE ORDER CARD (phones get cards instead of a wide table) ───
+function MobileOrderCard({ o, restaurantName, onStatus }: { o: Order; restaurantName: string; onStatus: (id: string, status: string) => void }) {
+  return (
+    <div className="p-3 space-y-2">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="font-mono text-xs text-slate-300">{o.orderNumber}</div>
+          <div className="text-sm font-medium truncate">{restaurantName}</div>
+          <div className="text-xs text-slate-400 truncate">{o.customerName} · {o.items?.length || 0} {(o.items?.length || 0) === 1 ? 'item' : 'items'}</div>
+        </div>
+        <div className="text-right shrink-0">
+          <div className="text-sm font-bold">${(o.grandTotal || o.total || 0).toFixed(2)}</div>
+          <span className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-medium border ${STATUS_COLORS[o.status] || 'bg-slate-600 text-slate-300 border-slate-500'}`}>
+            {STATUS_LABELS[o.status] || o.status}
+          </span>
+        </div>
+      </div>
+      <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+        <span className="truncate">{o.driverName ? `Driver: ${o.driverName}` : new Date(o.createdAt).toLocaleString()}</span>
+        <select
+          value={o.status}
+          onChange={e => onStatus(o.id, e.target.value)}
+          className="bg-slate-700 border border-slate-600 rounded px-2 py-2 text-xs text-white shrink-0"
+        >
+          {Object.entries(STATUS_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </select>
+      </div>
     </div>
   );
 }
