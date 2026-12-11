@@ -82,6 +82,12 @@ const ZoneMap = ({ isOnline, darkMode }: { isOnline: boolean; darkMode: boolean 
   return <div ref={containerRef} className="w-full h-full" />;
 };
 
+// Driver calls are signed with the driver's own login, not a shared secret.
+const driverHeaders = () => ({
+  "Content-Type": "application/json",
+  Authorization: `Bearer ${localStorage.getItem("boufet_token") || ""}`,
+});
+
 export const DriverApp = () => {
   const { user } = useAuth();
   const driverId = user?.id || localStorage.getItem("driver_id") || "drv_anon";
@@ -238,7 +244,7 @@ export const DriverApp = () => {
     try {
       const res = await fetch(`https://api.boufet.com/api/orders/${id}/driver-accept`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-kds-secret": "BoufetKDS2026" },
+        headers: driverHeaders(),
         body: JSON.stringify({
           driver_id: driverId,
           driver_name: localStorage.getItem("driver_name") || "Boufet Driver",
@@ -263,7 +269,7 @@ export const DriverApp = () => {
     try {
       await fetch(`https://api.boufet.com/api/orders/${id}/driver-decline`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-kds-secret": "BoufetKDS2026" },
+        headers: driverHeaders(),
         body: JSON.stringify({
           driver_id: driverId,
           declined_at: new Date().toISOString()
@@ -280,6 +286,7 @@ export const DriverApp = () => {
     if (status === "arrived-restaurant") {
       await fetch(`https://api.boufet.com/api/orders/${activeJob.id}/driver-arrived-restaurant`, {
         method: "POST",
+        headers: driverHeaders(),
         body: JSON.stringify({ status: "driver_at_restaurant", arrived_at: new Date().toISOString() })
       });
     }
@@ -291,7 +298,7 @@ export const DriverApp = () => {
       const waitFee = waitMinutes > 5 ? (waitMinutes - 5) * 0.50 : 0;
       await fetch(`https://api.boufet.com/api/orders/${activeJob.id}/status`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-kds-secret": "BoufetKDS2026" },
+        headers: driverHeaders(),
         body: JSON.stringify({
           status: "out_for_delivery",
           picked_up_at: new Date().toISOString(),
@@ -304,15 +311,15 @@ export const DriverApp = () => {
     if (status === "arrived-customer") {
       await fetch(`https://api.boufet.com/api/orders/${activeJob.id}/status`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-kds-secret": "BoufetKDS2026" },
-        body: JSON.stringify({ status: "arrived-customer" })
+        headers: driverHeaders(),
+        body: JSON.stringify({ status: "arrived" })
       });
     }
 
     if (status === "delivered") {
       await fetch(`https://api.boufet.com/api/orders/${activeJob.id}/status`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-kds-secret": "BoufetKDS2026" },
+        headers: driverHeaders(),
         body: JSON.stringify({
           status: "delivered",
           delivered_at: new Date().toISOString()

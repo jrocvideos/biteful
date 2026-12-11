@@ -186,6 +186,31 @@ const auth = async (req, res, next) => {
   }
 };
 
+// Kitchen screen (x-kds-secret) or a signed-in driver/admin/restaurant (Bearer token).
+// The token is verified, not just checked for presence.
+const driverOrKds = (req, res, next) => {
+  const kdsSecret = req.headers["x-kds-secret"];
+  if (kdsSecret) {
+    if (kdsSecret === (process.env.KDS_SECRET || "BoufetKDS2026")) { req.isKds = true; return next(); }
+    return res.status(401).json({ error: "Invalid KDS secret" });
+  }
+  try {
+    const token = req.headers.authorization?.split(" ")[1];
+    const decoded = jwt.verify(token, JWT_SECRET);
+    if (!["driver", "admin", "restaurant"].includes(decoded.role)) return res.status(403).json({ error: "Not allowed" });
+    req.user = decoded;
+    next();
+  } catch (e) {
+    res.status(401).json({ error: "Unauthorized" });
+  }
+};
+
+// Signed-in driver (or admin) only.
+const driverOnly = (req, res, next) => auth(req, res, () => {
+  if (!["driver", "admin"].includes(req.user.role)) return res.status(403).json({ error: "Drivers only" });
+  next();
+});
+
 // ==================== AUTH ====================
 app.post("/api/auth/register", async (req, res) => {
   const { password, phone, first_name, last_name } = req.body;
@@ -692,23 +717,22 @@ async function matchDriver(orderId) {
 }
 
 // Driver accepts job
-app.post("/api/orders/:id/driver-accept", async (req, res) => {
+// The driver comes from the login token, not the request body, and only one driver can win an order.
+app.post("/api/orders/:id/driver-accept", driverOnly, async (req, res) => {
   try {
-const driverName = req.body.driver_name || req.body.driver_id || 'Boufet Driver';
-    // Only update driver_id if it's a valid UUID (FK constraint to users table)
-    const isValidUUID = (str) => /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(str);
-    if (isValidUUID(req.body.driver_id)) {
-      // Validate driver_id is a proper UUID to avoid FK constraint errors
-      const isValidUUID = (str) => /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(str);
-      if (isValidUUID(req.body.driver_id)) {
-        await pool.query("UPDATE orders SET status = 'driver_assigned', driver_id = $2, driver_name = $3 WHERE id = $1", [req.params.id, req.body.driver_id, driverName]);
-      } else {
-        await pool.query("UPDATE orders SET status = 'driver_assigned', driver_name = $2 WHERE id = $1", [req.params.id, driverName]);
-      }
-    } else {
-      await pool.query("UPDATE orders SET status = 'driver_assigned', driver_name = $2 WHERE id = $1", [req.params.id, driverName]);
+    const driverId = req.user.id;
+    const driverName = req.body.driver_name || req.user.first_name || "Boufet Driver";
+    const result = await pool.query(
+      "UPDATE orders SET status = 'driver_assigned', driver_id = $2, driver_name = $3 WHERE id = $1 AND status NOT IN ('driver_assigned','driver_at_restaurant','picked_up','out_for_delivery','arrived','delivered','cancelled') RETURNING id",
+      [req.params.id, driverId, driverName]
+    );
+    if (result.rowCount === 0) {
+      const exists = await pool.query("SELECT 1 FROM orders WHERE id = $1", [req.params.id]);
+      return exists.rowCount ? res.status(409).json({ error: "Already taken" }) : res.status(404).json({ error: "Order not found" });
     }
-    io.emit("order_update", { order_id: req.params.id, status: "driver_assigned", driver_name: driverName });
+    io.emit("job_taken", req.params.id);
+    io.emit("order_update", { order_id: req.params.id, status: "driver_assigned", driver_name: driverName, driver_id: driverId, message: "Driver is on the way" });
+    activeOrders.delete(req.params.id);
     res.json({ status: "driver_assigned" });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -747,11 +771,7 @@ app.post("/api/drivers/location", async (req, res) => {
 });
 
 // Driver status updates
-app.post("/api/orders/:id/status", async (req, res) => {
-  const kdsSecret = req.headers["x-kds-secret"];
-  const hasAuth = req.headers["authorization"];
-  if (!kdsSecret && !hasAuth) return res.status(401).json({ error: "Unauthorized" });
-  if (kdsSecret && kdsSecret !== (process.env.KDS_SECRET || "BoufetKDS2026")) return res.status(401).json({ error: "Invalid KDS secret" });
+app.post("/api/orders/:id/status", driverOrKds, async (req, res) => {
   const { status } = req.body;
   const validStatuses = ['preparing','ready','driver_assigned','picked_up','out_for_delivery','arrived','delivered','cancelled'];
   if (!validStatuses.includes(status)) {
@@ -1515,34 +1535,10 @@ app.post('/api/orders/:id/ready-for-pickup', async (req, res) => {
   }
 });
 
-app.post('/api/orders/:id/driver-accept', async (req, res) => {
-  try {
-    const orderId = req.params.id;
-    const { driver_id, accepted_at } = req.body;
-    
-    const orderResult = await pool.query('SELECT status FROM orders WHERE id = $1', [orderId]);
-    const order = orderResult.rows[0];
-    if (!order) return res.status(404).json({ error: 'Order not found' });
-    if (order.status === 'driver_assigned') return res.status(409).json({ error: 'Already taken' });
-
-    await pool.query(
-      'UPDATE orders SET status = $1, driver_id = $2 WHERE id = $3',
-      ['driver_assigned', driver_id, orderId]
-    );
-
-    io.emit('job_taken', orderId);
-    io.emit('order_update', { order_id: orderId, status: 'driver_assigned', message: 'Driver is on the way', driver_id });
-    activeOrders.delete(orderId);
-
-    res.json({ success: true, status: 'driver_assigned' });
-  } catch (err) {
-    console.error('driver-accept error:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
+// (The second, unreachable driver-accept route was removed; the one above handles it.)
 
 // Driver arrived at restaurant
-app.post('/api/orders/:id/driver-arrived-restaurant', async (req, res) => {
+app.post('/api/orders/:id/driver-arrived-restaurant', driverOrKds, async (req, res) => {
   try {
     const orderId = req.params.id;
     const driverName = req.body.driver_name || 'Boufet Driver';
@@ -1563,7 +1559,7 @@ app.post('/api/orders/:id/driver-arrived-restaurant', async (req, res) => {
   }
 });
 
-app.post('/api/orders/:id/driver-decline', async (req, res) => {
+app.post('/api/orders/:id/driver-decline', driverOnly, async (req, res) => {
   try {
     const orderId = req.params.id;
     const { driver_id, declined_at } = req.body;
