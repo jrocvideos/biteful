@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { AdminGate } from '../components/AdminLogin';
 import { io, Socket } from 'socket.io-client';
 import {
   TrendingUp, Users, DollarSign, ShoppingBag, 
@@ -109,6 +110,14 @@ const isRevenueOrder = (o: Order): boolean => !!REVENUE_STATUSES[o.status];
 
 // ─── SUPERIOR CGO DASHBOARD ───
 export function CGOCommandCenter() {
+  return (
+    <AdminGate title="Boufet CGO" subtitle="Growth command center" accent="orange">
+      <CGOInner />
+    </AdminGate>
+  );
+}
+
+function CGOInner() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [socket, setSocket] = useState<Socket | null>(null);
   const [connected, setConnected] = useState(false);
@@ -336,7 +345,7 @@ export function CGOCommandCenter() {
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        alert(`Status not changed: ${err.error || res.status}. Sign in with an admin account.`);
+        alert(`Status not changed: ${err.error || res.status}. Your sign-in may have expired: reload and sign in again.`);
         return;
       }
       setOrders(prev => prev.map(o => o.id === id ? { ...o, status } : o));

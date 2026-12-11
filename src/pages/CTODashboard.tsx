@@ -1,4 +1,5 @@
 import { io } from 'socket.io-client';
+import { AdminLogin, hasAdminToken, signOutAdmin } from '../components/AdminLogin';
 import { useState, useEffect, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import {
@@ -94,32 +95,7 @@ const priorityConfig: Record<string, { color: string; bg: string }> = {
   low: { color: 'text-blue-400', bg: 'bg-blue-500/10 border-blue-500/30' },
 };
 
-/* ============ LOGIN ============ */
-const LoginScreen = ({ onLogin }: { onLogin: () => void }) => {
-  const [pass, setPass] = useState('');
-  const [err, setErr] = useState('');
-  const attempt = () => {
-    if (pass === 'BoufetCTO2026!') { onLogin(); }
-    else { setErr('Incorrect password.'); }
-  };
-  return (
-    <div className="min-h-screen bg-gray-950 flex items-center justify-center px-4">
-      <div className="w-full max-w-sm text-center">
-        <div className="w-16 h-16 rounded-2xl bg-teal-600 flex items-center justify-center font-bold text-3xl mx-auto mb-4">B</div>
-        <h1 className="text-2xl font-bold text-white mb-1">Boufet CTO Portal</h1>
-        <p className="text-gray-400 text-sm mb-8">Jose — Co-Founder & CTO</p>
-        <div className="bg-gray-900 border border-gray-800 rounded-2xl p-6 space-y-4 text-left">
-          <div><label className="text-xs text-gray-400 mb-1 block">Password</label>
-            <input type="password" value={pass} onChange={e => setPass(e.target.value)} onKeyDown={e => e.key==='Enter' && attempt()} placeholder="Enter your password" className="w-full px-4 py-3 bg-gray-800 border border-gray-700 rounded-xl text-white text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/50" />
-          </div>
-          {err && <p className="text-red-400 text-xs">{err}</p>}
-          <button onClick={attempt} className="w-full py-3 bg-teal-600 hover:bg-teal-500 text-white font-bold rounded-xl">Access CTO Dashboard</button>
-          <p className="text-center text-xs text-gray-600">Boufet Internal — CTO Access Only</p>
-        </div>
-      </div>
-    </div>
-  );
-};
+/* Login: real admin accounts via AdminLogin (no password in the page code). */
 
 /* ============ SYSTEM HEALTH ============ */
 const SystemHealth = ({ socketOnline }: { socketOnline: boolean }) => {
@@ -180,7 +156,7 @@ const SystemHealth = ({ socketOnline }: { socketOnline: boolean }) => {
 
 /* ============ MAIN DASHBOARD ============ */
 export const CTODashboard = () => {
-  const [authed, setAuthed] = useState(false);
+  const [authed, setAuthed] = useState(hasAdminToken());
   const live = useCtoData(authed);
   const st = live.stats;
   const [tab, setTab] = useState<'overview'|'technical'|'backlog'|'team'|'drivers'>('overview');
@@ -197,7 +173,7 @@ export const CTODashboard = () => {
     return out;
   })();
 
-  if (!authed) return <LoginScreen onLogin={() => setAuthed(true)} />;
+  if (!authed) return <AdminLogin title="Boufet CTO Portal" subtitle="Jose — Co-Founder & CTO" onLogin={() => setAuthed(true)} />;
 
   const filtered = todos.filter(t => filter === 'all' || t.priority === filter);
 
@@ -212,13 +188,13 @@ export const CTODashboard = () => {
   return (
     <div className="min-h-screen bg-gray-950 text-white">
       {/* Header */}
-      <div className="bg-gray-900 border-b border-gray-800 px-6 py-4">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <div className="w-10 h-10 rounded-xl bg-teal-600 flex items-center justify-center font-bold text-lg">B</div>
-            <div>
-              <h1 className="font-bold text-lg">Boufet CTO Command</h1>
-              <p className="text-xs text-gray-400">Jose Yupangco — Co-Founder & CTO</p>
+      <div className="bg-gray-900 border-b border-gray-800 px-4 sm:px-6 py-3 sm:py-4">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+            <div className="w-10 h-10 shrink-0 rounded-xl bg-teal-600 flex items-center justify-center font-bold text-lg">B</div>
+            <div className="min-w-0">
+              <h1 className="font-bold text-base sm:text-lg whitespace-nowrap">Boufet CTO Command</h1>
+              <p className="text-xs text-gray-400 truncate">Jose Yupangco — Co-Founder & CTO</p>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -228,7 +204,7 @@ export const CTODashboard = () => {
                 {live.error ? 'API unreachable' : live.online ? 'Live' : 'Live (polling)'}{live.updated ? ` · ${live.updated.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}` : ''}
               </span>
             </button>
-            <div className="w-10 h-10 rounded-full bg-gradient-to-br from-teal-500 to-teal-700 flex items-center justify-center font-bold">JY</div>
+            <button onClick={signOutAdmin} title="Sign out" className="w-10 h-10 rounded-full bg-gradient-to-br from-teal-500 to-teal-700 flex items-center justify-center font-bold">JY</button>
           </div>
         </div>
       </div>
@@ -280,10 +256,10 @@ export const CTODashboard = () => {
             <div className="space-y-2">
               {live.orders.length === 0 && <p className="text-sm text-gray-500 p-3">{live.error ? 'Could not load orders.' : 'No orders yet.'}</p>}
               {live.orders.map((o: any) => (
-                <div key={o.id} className="flex items-center gap-3 p-3 bg-gray-800 rounded-xl">
+                <div key={o.id} className="flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 p-3 bg-gray-800 rounded-xl">
                   <div className={`w-2 h-2 rounded-full flex-shrink-0 ${statusDot(o.status)}`}/>
                   <span className="text-xs font-mono text-yellow-400">{o.order_number || `#${String(o.id).slice(0, 8)}`}</span>
-                  <span className="text-sm flex-1 truncate">{o.customer_name || 'Customer'} · {o.restaurant_name || 'Restaurant'}</span>
+                  <span className="text-sm flex-1 min-w-0 truncate basis-full sm:basis-auto order-last sm:order-none pl-5 sm:pl-0">{o.customer_name || 'Customer'} · {o.restaurant_name || 'Restaurant'}</span>
                   <span className="text-xs text-gray-500 hidden sm:inline">{o.created_at ? ago(o.created_at) : ''}</span>
                   <span className="text-xs text-gray-400">{String(o.status || '').replace(/_/g, ' ')}</span>
                   <span className="text-xs font-bold text-teal-400">${sf(o.total)}</span>

@@ -178,7 +178,7 @@ export const OrderTracking = () => {
             </button>
             {orderData?.express && <span className="px-2 py-1 bg-yellow-500/10 text-yellow-600 text-xs font-bold rounded-full flex items-center gap-1"><Zap className="w-3 h-3" /> Express</span>}
           </div>
-          <p className="text-muted-foreground">{status === 'delivered' ? 'Delivered at ' + new Date().toLocaleTimeString() : `Estimated arrival: ${status === 'arriving' ? 'Any moment now' : status === 'en_route' ? '1:10 PM (8 min)' : status === 'picked_up' ? '1:10 PM (12 min)' : '1:10 PM (25 min)'}`}</p>
+          <p className="text-muted-foreground">{status === 'delivered' ? 'Delivered at ' + new Date().toLocaleTimeString() : (status === 'arriving' ? 'Your driver is arriving now' : status === 'en_route' || status === 'picked_up' ? 'Your driver is on the way' : status === 'driver_at_restaurant' ? 'Your driver is at the restaurant' : status === 'driving_to_restaurant' ? 'A driver is heading to the restaurant' : status === 'ready' ? 'Your order is ready and waiting for a driver' : 'The restaurant is preparing your order')}</p>
         </div>
 
         <LiveMap status={status} express={orderData?.express || false} />

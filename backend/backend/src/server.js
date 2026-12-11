@@ -781,7 +781,7 @@ app.post("/api/orders/:id/status", driverOrKds, async (req, res) => {
   try {
     let query = "UPDATE orders SET status = $1";
     const params = [status, req.params.id];
-    if (status === 'picked_up') query = "UPDATE orders SET status = $1, picked_up_at = NOW() WHERE id = $2";
+    if (status === 'picked_up' || status === 'out_for_delivery') query = "UPDATE orders SET status = $1, picked_up_at = COALESCE(picked_up_at, NOW()) WHERE id = $2";
     else if (status === 'delivered') query = "UPDATE orders SET status = $1, delivered_at = NOW() WHERE id = $2";
     else if (status === 'preparing') query = "UPDATE orders SET status = $1, accepted_at = NOW() WHERE id = $2";
     else if (status === 'ready') query = "UPDATE orders SET status = $1 WHERE id = $2";
