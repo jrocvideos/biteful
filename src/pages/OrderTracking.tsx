@@ -95,6 +95,12 @@ export const OrderTracking = () => {
               status: data.status,
               driverName: data.driver_name || prev?.driverName,
               driverLocation: data.driver_location || prev?.driverLocation,
+              restaurantName: data.restaurant_name || prev?.restaurantName,
+              restaurantAddress: data.restaurant_address || prev?.restaurantAddress,
+              restaurantCoords: data.restaurant_lat != null ? [parseFloat(data.restaurant_lat), parseFloat(data.restaurant_lng)] : prev?.restaurantCoords,
+              customerAddress: data.customer_address || prev?.customerAddress,
+              customerCoords: data.customer_lat != null ? [parseFloat(data.customer_lat), parseFloat(data.customer_lng)] : prev?.customerCoords,
+              driverCoords: data.driver_lat != null ? [parseFloat(data.driver_lat), parseFloat(data.driver_lng)] : prev?.driverCoords,
               subtotal: prev?.subtotal,
               deliveryFee: prev?.deliveryFee,
               asapFee: prev?.asapFee,
@@ -181,7 +187,16 @@ export const OrderTracking = () => {
           <p className="text-muted-foreground">{status === 'delivered' ? 'Delivered at ' + new Date().toLocaleTimeString() : (status === 'arriving' ? 'Your driver is arriving now' : status === 'en_route' || status === 'picked_up' ? 'Your driver is on the way' : status === 'driver_at_restaurant' ? 'Your driver is at the restaurant' : status === 'driving_to_restaurant' ? 'A driver is heading to the restaurant' : status === 'ready' ? 'Your order is ready and waiting for a driver' : 'The restaurant is preparing your order')}</p>
         </div>
 
-        <LiveMap status={status} express={orderData?.express || false} />
+        <LiveMap
+          status={status}
+          express={orderData?.express || false}
+          orderId={id}
+          restaurantCoords={orderData?.restaurantCoords}
+          customerCoords={orderData?.customerCoords}
+          restaurantAddress={orderData?.restaurantAddress}
+          customerAddress={orderData?.customerAddress}
+          driverCoords={orderData?.driverCoords}
+        />
 
         <div className="bg-card rounded-2xl border border-border p-6 mt-6 mb-6">
           <div className="relative">

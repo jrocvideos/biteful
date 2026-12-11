@@ -756,11 +756,11 @@ app.post("/api/drivers/location", async (req, res) => {
     
     // Check if driver has active order (ignore errors)
     try {
-      const orderResult = await pool.query("SELECT id FROM orders WHERE driver_id = $1 AND status IN ('driver_assigned','picked_up','out_for_delivery')", [driver_id]);
+      const orderResult = await pool.query("SELECT id FROM orders WHERE driver_id = $1 AND status IN ('driver_assigned','driver_at_restaurant','picked_up','out_for_delivery','arrived')", [driver_id]);
       if (orderResult.rows.length > 0) {
         const orderId = orderResult.rows[0].id;
         await pool.query("UPDATE orders SET driver_lat = $1, driver_lng = $2 WHERE id = $3", [lat, lng, orderId]);
-        io.emit("driver_location", { lat, lng });
+        io.to("order:" + orderId).emit("driver_location", { order_id: orderId, lat, lng });
       }
     } catch (orderErr) {}
     
@@ -836,6 +836,18 @@ app.get("/api/orders/:id/track", async (req, res) => {
     
     // Add driver info separately if needed
     const order = result.rows[0];
+    // Restaurant name, address and map position for the customer's tracking map
+    try {
+      const r = await pool.query("SELECT name, address, lat, lng FROM restaurants WHERE id = $1", [order.restaurant_id]);
+      if (r.rows.length > 0) {
+        order.restaurant_name = r.rows[0].name;
+        order.restaurant_address = r.rows[0].address;
+        order.restaurant_lat = r.rows[0].lat;
+        order.restaurant_lng = r.rows[0].lng;
+      }
+    } catch (e) {
+      // Ignore restaurant lookup errors
+    }
     if (order.driver_id) {
       try {
         const driverResult = await pool.query(
@@ -1500,9 +1512,25 @@ io.on('connection', (socket) => {
     socket.join('drivers_online');
   });
 
-  socket.on('driver_location', (coords) => {
+  socket.on('driver_location', async (coords) => {
     const driver = onlineDrivers.get(socket.id);
-    if (driver) { driver.lat = coords.lat; driver.lng = coords.lng; }
+    if (!driver) return;
+    const lat = Number(coords?.lat), lng = Number(coords?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    driver.lat = lat; driver.lng = lng;
+    // Send the driver's live position to the customer of their active order (at most every 4 seconds)
+    const now = Date.now();
+    if (driver.lastSent && now - driver.lastSent < 4000) return;
+    driver.lastSent = now;
+    try {
+      const r = await pool.query(
+        "UPDATE orders SET driver_lat = $1, driver_lng = $2 WHERE driver_id = $3 AND status IN ('driver_assigned','driver_at_restaurant','picked_up','out_for_delivery','arrived') RETURNING id",
+        [lat, lng, driver.driver_id]
+      );
+      for (const row of r.rows) io.to("order:" + row.id).emit("driver_location", { order_id: row.id, lat, lng });
+    } catch (e) {
+      // driver_id may not be a user UUID (signed-out driver); skip
+    }
   });
 
   socket.on('disconnect', () => {
