@@ -10,6 +10,8 @@ export interface CustomerLocation {
   longitude: number;
   displayName: string;
   locationType: string;
+  locality: string;
+  region: string;
 }
 
 export interface NearbyRestaurantSearch {
@@ -108,6 +110,12 @@ export async function resolvePostalLocation(postalCode: string, signal?: AbortSi
           reject(new ApiRequestError('We could not find that postal code or ZIP code.', 404, 'LOCATION_NOT_FOUND'));
           return;
         }
+        const locality = ['locality', 'postal_town', 'sublocality_level_1', 'sublocality', 'administrative_area_level_2']
+          .map((type) => result.address_components?.find((component: any) => component.types?.includes(type)))
+          .find(Boolean);
+        const region = result.address_components?.find(
+          (component: any) => component.types?.includes('administrative_area_level_1'),
+        );
         resolve({
           postalCode: parsed.postalCode,
           country: parsed.country,
@@ -115,6 +123,8 @@ export async function resolvePostalLocation(postalCode: string, signal?: AbortSi
           longitude,
           displayName: result.formatted_address || parsed.postalCode,
           locationType: result.geometry?.location_type || 'APPROXIMATE',
+          locality: locality?.long_name || '',
+          region: region?.short_name || '',
         });
       },
     );

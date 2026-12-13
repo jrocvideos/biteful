@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { categories } from '../data/restaurants';
 import { MenuItem } from '../types';
 import { normalizePostalCode } from '../lib/postalCode';
-import { CUSTOMER_POSTAL_STORAGE_KEY, useNearbyRestaurants } from '../hooks/useNearbyRestaurants';
+import { clearCustomerLocation, CUSTOMER_POSTAL_STORAGE_KEY, useNearbyRestaurants } from '../hooks/useNearbyRestaurants';
 
 interface RestaurantsPageProps {
   onAddToCart: (item: MenuItem, restaurantId: string, restaurantName: string) => void;
@@ -69,7 +69,7 @@ export const RestaurantsPage = (_props: RestaurantsPageProps) => {
     setPostalCode('');
     setLocationInput('');
     setLocationInputError('');
-    try { sessionStorage.removeItem(CUSTOMER_POSTAL_STORAGE_KEY); } catch { /* Storage is optional. */ }
+    clearCustomerLocation();
   };
 
   const clearFilters = () => {

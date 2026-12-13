@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../lib/auth';
 import { MapPin, ShoppingCart, Search, Bike, Store, User, LogOut, Menu, X } from 'lucide-react';
 import { useCity } from '../hooks/useCity';
+import { customerLocationLabel, useCustomerLocation } from '../hooks/useNearbyRestaurants';
 
 interface HeaderProps {
   cartCount: number;
@@ -16,6 +17,10 @@ export const Header = ({ cartCount, onCartClick }: HeaderProps) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const { city } = useCity();
+  const { location: customerLocation, postalCode: customerPostalCode } = useCustomerLocation();
+  const deliveryLocation = customerLocation
+    ? customerLocationLabel(customerLocation)
+    : customerPostalCode ? `Near ${customerPostalCode}` : city.shortName;
   const location = useLocation();
 
   return (
@@ -42,7 +47,7 @@ export const Header = ({ cartCount, onCartClick }: HeaderProps) => {
           <div className="flex items-center gap-2">
             <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-muted text-sm text-muted-foreground">
               <MapPin className="w-3.5 h-3.5" />
-              <span className="font-medium">{city.shortName}</span>
+              <span className="font-medium" title={`Delivery location: ${deliveryLocation}`}>{deliveryLocation}</span>
             </div>
             <button className="p-2 rounded-lg hover:bg-muted transition-colors" onClick={() => setSearchOpen(!searchOpen)}>
               <Search className="w-5 h-5" />
@@ -56,7 +61,7 @@ export const Header = ({ cartCount, onCartClick }: HeaderProps) => {
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <Link to="/login" className="px-4 py-2 text-sm font-medium text-foreground hover:bg-muted rounded-lg transition-colors">Sign In</Link>
+                <Link to="/login" className="hidden sm:block px-4 py-2 text-sm font-medium text-foreground hover:bg-muted rounded-lg transition-colors">Sign In</Link>
                 <Link to="/signup" className="px-4 py-2 text-sm font-medium bg-teal-600 text-white rounded-lg hover:bg-teal-700 transition-colors">Sign Up</Link>
               </div>
             )}
