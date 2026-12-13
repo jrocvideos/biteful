@@ -50,9 +50,9 @@ export const KDSDownload = () => {
             </div>
             <div className="space-y-2">
               {[{name:'Burger Vault',slug:'burger-vault'},{name:'Papa Johns',slug:'papa-johns'},{name:'Smoke2Snack',slug:'smoke2snack'},{name:'Blue Water Cafe',slug:'blue-water-cafe'}].map(r => (
-                <a key={r.slug} href={`/r/${r.slug}/orders`} className="flex items-center justify-between px-3 py-2 bg-muted rounded-lg hover:bg-primary/10 transition-colors group">
+                <a key={r.slug} href={`/r/${r.slug}/orders`} className="flex flex-col gap-1 px-3 py-2 bg-muted rounded-lg hover:bg-primary/10 transition-colors group sm:flex-row sm:items-center sm:justify-between">
                   <span className="text-sm font-medium">{r.name}</span>
-                  <span className="text-xs text-muted-foreground group-hover:text-primary">boufet.com/r/{r.slug}/orders →</span>
+                  <span className="text-xs text-muted-foreground break-all group-hover:text-primary">boufet.com/r/{r.slug}/orders →</span>
                 </a>
               ))}
             </div>
