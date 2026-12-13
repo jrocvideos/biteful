@@ -14,7 +14,7 @@ export function DriverDashboard() {
   const [activeJobs, setActiveJobs] = useState<Order[]>([]);
 
   useEffect(() => {
-    const s = io('wss://boufet.com/cgo/ws');
+    const s = io('https://api.boufet.com', { transports: ['websocket', 'polling'], reconnection: true });
     s.on('new_order', (order: Order) => { if (order.orderType === 'delivery') setActiveJobs(prev => [order, ...prev]); });
     s.on('order_status_change', ({ id, status }: { id: string; status: string }) => {
       if (status === 'delivered') setActiveJobs(prev => prev.filter(o => o.id !== id));

@@ -202,7 +202,7 @@ export const RestaurantKDS = () => {
   }, []);
 
   useEffect(() => {
-    const socket = io(API_URL, { transports: ['polling', 'websocket'], reconnection: true });
+    const socket = io(API_URL, { transports: ['websocket', 'polling'], reconnection: true });
     socketRef.current = socket;
 
     socket.on('connect', () => {
