@@ -3,7 +3,9 @@ dotenv.config();
 
 import { Vonage } from '@vonage/server-sdk';
 import { createClient } from '@supabase/supabase-js';
+import { assertExternalSideEffectAllowed, resolveRuntimeConfig } from './environment-guard.js';
 
+const runtime = resolveRuntimeConfig(process.env);
 const vonage = new Vonage({ apiKey: process.env.VONAGE_API_KEY, apiSecret: process.env.VONAGE_API_SECRET });
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 const VONAGE_NUMBER = process.env.VONAGE_NUMBER;
@@ -14,6 +16,7 @@ async function logNotification(callId, type, recipient, message, status = "sent"
 }
 
 export async function sendSMS(to, message, callId = null) {
+  assertExternalSideEffectAllowed(runtime);
   try {
     await vonage.sms.send({ to, from: VONAGE_NUMBER, text: message });
     await logNotification(callId, "sms", to, message, "sent");
@@ -24,6 +27,7 @@ export async function sendSMS(to, message, callId = null) {
 }
 
 export async function callBack(to, message, callId = null) {
+  assertExternalSideEffectAllowed(runtime);
   try {
     await vonage.voice.createOutboundCall({
       to: [{ type: "phone", number: to }],
