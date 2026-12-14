@@ -33,15 +33,15 @@ export function DriverDashboard() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-white">
-      <div className="bg-slate-900 px-4 py-2 flex items-center justify-between text-sm border-b border-slate-700">
-        <div className="flex items-center gap-4">
-          <span className="font-bold text-lg">Boufet Driver</span>
-          <span className="text-slate-500">|</span>
-          <a href="https://boufet.com/cgo" className="hover:text-blue-400">CGO</a>
-          <a href="https://boufet.com/kds" className="hover:text-orange-400">KDS</a>
-          <a href="https://boufet.com" className="hover:text-purple-400">Main</a>
+      <div className="bg-slate-900 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-sm border-b border-slate-700" style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:gap-4">
+          <span className="font-bold text-lg whitespace-nowrap">Boufet Driver</span>
+          <span className="text-slate-500 hidden sm:inline">|</span>
+          <a href="https://boufet.com/cgo" className="inline-flex min-h-10 items-center px-2 hover:text-blue-400">CGO</a>
+          <a href="https://boufet.com/kds" className="inline-flex min-h-10 items-center px-2 hover:text-orange-400">KDS</a>
+          <a href="https://boufet.com" className="inline-flex min-h-10 items-center px-2 hover:text-purple-400">Main</a>
         </div>
-        <div className="text-green-400 text-xs">Online</div>
+        <div className="text-green-400 text-xs ml-auto">Online</div>
       </div>
       <div className="p-4 max-w-4xl mx-auto">
         <h1 className="text-2xl font-bold mb-4">Active Deliveries</h1>
@@ -63,9 +63,9 @@ export function DriverDashboard() {
               </div>
               <div className="text-sm text-slate-300 mb-3">{job.items.map(i => `${i.quantity}x ${i.name}`).join(', ')}</div>
               <div className="flex gap-2">
-                {job.status === 'incoming' && <button onClick={() => acceptJob(job.id)} className="flex-1 bg-green-600 hover:bg-green-500 py-2 rounded font-semibold">Accept Delivery</button>}
-                {job.status === 'with_driver' && <button onClick={() => markDelivered(job.id)} className="flex-1 bg-blue-600 hover:bg-blue-500 py-2 rounded font-semibold">Mark Delivered</button>}
-                <button className="px-4 bg-slate-700 hover:bg-slate-600 rounded">Call</button>
+                {job.status === 'incoming' && <button onClick={() => acceptJob(job.id)} className="flex-1 min-h-11 bg-green-600 hover:bg-green-500 py-2 rounded font-semibold">Accept Delivery</button>}
+                {job.status === 'with_driver' && <button onClick={() => markDelivered(job.id)} className="flex-1 min-h-11 bg-blue-600 hover:bg-blue-500 py-2 rounded font-semibold">Mark Delivered</button>}
+                <button className="px-4 min-h-11 bg-slate-700 hover:bg-slate-600 rounded">Call</button>
               </div>
             </div>
           ))}

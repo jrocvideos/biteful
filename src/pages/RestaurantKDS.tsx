@@ -123,9 +123,9 @@ const KDSCard = ({ order, onAction }: { order: Order; onAction: (id: string, sta
   const isReady = order.status === 'ready';
 
   return (
-    <div className={`rounded-xl border-2 p-4 ${cfg.bg} transition-all hover:scale-[1.02]`}>
+    <div className={`relative rounded-xl border-2 p-4 ${cfg.bg} transition-all hover:scale-[1.02]`}>
       {isIncoming && (
-        <div className="absolute -top-1 -right-1 w-3 h-3 bg-red-500 rounded-full animate-ping" />
+        <div className="absolute top-1 right-1 w-3 h-3 bg-red-500 rounded-full animate-ping" />
       )}
       <div className="flex items-center justify-between mb-3">
         <span className="font-mono font-bold text-sm">{order.orderNumber}</span>
@@ -160,19 +160,19 @@ const KDSCard = ({ order, onAction }: { order: Order; onAction: (id: string, sta
       <div className="text-xs text-gray-500 mb-3">📍 {order.address}</div>
       <div className="flex gap-2">
         {isIncoming && (
-          <button onClick={() => onAction(order.id, 'preparing')} className="flex-1 py-2 bg-yellow-500 hover:bg-yellow-400 rounded-lg text-sm font-bold text-white">Accept</button>
+          <button onClick={() => onAction(order.id, 'preparing')} className="flex-1 min-h-11 py-2 bg-yellow-500 hover:bg-yellow-400 rounded-lg text-sm font-bold text-white">Accept</button>
         )}
         {isPreparing && (
-          <button onClick={() => onAction(order.id, 'ready')} className="flex-1 py-2 bg-emerald-500 hover:bg-emerald-400 rounded-lg text-sm font-bold text-white">Mark Ready</button>
+          <button onClick={() => onAction(order.id, 'ready')} className="flex-1 min-h-11 py-2 bg-emerald-500 hover:bg-emerald-400 rounded-lg text-sm font-bold text-white">Mark Ready</button>
         )}
         {isReady && (
-          <div className="flex-1 py-2 bg-blue-500/20 rounded-lg text-sm font-medium text-blue-400 text-center">⏳ Waiting for driver...</div>
+          <div className="flex-1 min-h-11 py-2 bg-blue-500/20 rounded-lg text-sm font-medium text-blue-400 text-center">⏳ Waiting for driver...</div>
         )}
         {order.status === 'processed' && (
-          <div className="flex-1 py-2 bg-gray-500/20 rounded-lg text-sm font-medium text-gray-400 text-center">✓ Completed</div>
+          <div className="flex-1 min-h-11 py-2 bg-gray-500/20 rounded-lg text-sm font-medium text-gray-400 text-center">✓ Completed</div>
         )}
         {order.status === 'advanced' && (
-          <button onClick={() => onAction(order.id, 'incoming')} className="flex-1 py-2 bg-purple-500 hover:bg-purple-400 rounded-lg text-sm font-bold text-white">Start Order</button>
+          <button onClick={() => onAction(order.id, 'incoming')} className="flex-1 min-h-11 py-2 bg-purple-500 hover:bg-purple-400 rounded-lg text-sm font-bold text-white">Start Order</button>
         )}
       </div>
     </div>
@@ -293,26 +293,26 @@ export const RestaurantKDS = () => {
   const boufetCommission = todayRevenue * 0.20;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white">
-      <div className="bg-slate-900 px-4 py-3 flex items-center justify-between border-b border-slate-700">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-orange-500 to-red-600 flex items-center justify-center font-bold text-sm">B</div>
-          <div>
-            <h1 className="font-bold text-lg">{restaurantName}</h1>
-            <p className="text-xs text-slate-400">Kitchen Display System · boufet.com/r/{slug}/orders</p>
+    <div className="min-h-screen bg-slate-950 text-white pb-16">
+      <div className="bg-slate-900 px-3 sm:px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-700">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-8 h-8 flex-shrink-0 rounded-lg bg-gradient-to-br from-orange-500 to-red-600 flex items-center justify-center font-bold text-sm">B</div>
+          <div className="min-w-0">
+            <h1 className="font-bold text-lg truncate">{restaurantName}</h1>
+            <p className="text-xs text-slate-400 truncate">Kitchen Display System<span className="hidden md:inline"> · boufet.com/r/{slug}/orders</span></p>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center justify-between sm:justify-end gap-3">
           <div className="text-right">
-            <div className="text-2xl font-bold text-emerald-400">${todayRevenue.toFixed(0)}</div>
+            <div className="text-xl sm:text-2xl font-bold text-emerald-400">${todayRevenue.toFixed(0)}</div>
             <div className="text-xs text-slate-400">Revenue</div>
           </div>
           <div className="text-right">
-            <div className="text-2xl font-bold">{orders.filter(o => o.status !== 'cancelled').length}</div>
+            <div className="text-xl sm:text-2xl font-bold">{orders.filter(o => o.status !== 'cancelled').length}</div>
             <div className="text-xs text-slate-400">Orders</div>
           </div>
           <div className="text-right">
-            <div className="text-2xl font-bold text-orange-400">{preparing.length}</div>
+            <div className="text-xl sm:text-2xl font-bold text-orange-400">{preparing.length}</div>
             <div className="text-xs text-slate-400">Active</div>
           </div>
           <div className={`flex items-center gap-1.5 px-2 py-1 rounded-full text-xs border ${connected ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-red-500/10 text-red-400 border-red-500/20'}`}>
@@ -324,7 +324,7 @@ export const RestaurantKDS = () => {
 
       <div className="flex gap-1 p-2 bg-slate-800 border-b border-slate-700">
         {(['kitchen', 'earnings', 'advanced'] as const).map(tab => (
-          <button key={tab} onClick={() => setActiveTab(tab)} className={`px-4 py-2 rounded-lg text-sm font-medium capitalize ${activeTab === tab ? 'bg-orange-500/20 text-orange-400 border border-orange-500/30' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}>
+          <button key={tab} onClick={() => setActiveTab(tab)} className={`min-h-11 px-4 py-2 rounded-lg text-sm font-medium capitalize ${activeTab === tab ? 'bg-orange-500/20 text-orange-400 border border-orange-500/30' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}>
             {tab}
           </button>
         ))}
@@ -440,10 +440,10 @@ export const RestaurantKDS = () => {
         </div>
       )}
 
-      <div className="fixed bottom-0 left-0 right-0 bg-slate-900 border-t border-slate-700 px-4 py-2 flex items-center justify-between text-xs text-slate-500">
-        <span>Last updated: {lastUpdate.toLocaleTimeString()}</span>
-        <span>boufet.com/r/{slug}/orders · Kitchen Display System</span>
-        <span>{new Date().toLocaleDateString('en-CA', { weekday: 'long', month: 'long', day: 'numeric' })}</span>
+      <div className="fixed bottom-0 left-0 right-0 bg-slate-900 border-t border-slate-700 px-3 sm:px-4 py-2 flex items-center justify-between gap-3 text-xs text-slate-500" style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}>
+        <span className="truncate">Last updated: {lastUpdate.toLocaleTimeString()}</span>
+        <span className="hidden lg:inline">boufet.com/r/{slug}/orders · Kitchen Display System</span>
+        <span className="hidden sm:inline">{new Date().toLocaleDateString('en-CA', { weekday: 'long', month: 'long', day: 'numeric' })}</span>
       </div>
     </div>
   );

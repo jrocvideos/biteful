@@ -46,6 +46,7 @@ export const CartDrawer = ({ isOpen, onClose, items, onUpdateQuantity, onRemove,
             exit={{ x: '100%' }}
             transition={{ type: 'spring', damping: 25, stiffness: 200 }}
             className="fixed right-0 top-0 bottom-0 w-full max-w-md bg-background z-50 shadow-2xl flex flex-col"
+            style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}
           >
             <div className="flex items-center justify-between p-4 border-b border-border">
               <div className="flex items-center gap-2">
@@ -55,7 +56,7 @@ export const CartDrawer = ({ isOpen, onClose, items, onUpdateQuantity, onRemove,
                   {items.reduce((sum, item) => sum + item.quantity, 0)} items
                 </span>
               </div>
-              <button onClick={onClose} className="p-2 rounded-full hover:bg-muted transition-colors">
+              <button type="button" aria-label="Close cart" onClick={onClose} className="h-11 w-11 inline-flex items-center justify-center rounded-full hover:bg-muted transition-colors">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -79,7 +80,7 @@ export const CartDrawer = ({ isOpen, onClose, items, onUpdateQuantity, onRemove,
                       <h3 className="font-semibold mb-3">{groupItems[0].restaurantName}</h3>
                       <div className="space-y-3">
                         {groupItems.map((item) => (
-                          <div key={`${item.id}-${item.restaurantId}`} className="flex items-center gap-3">
+                          <div key={`${item.id}-${item.restaurantId}`} className="flex flex-wrap items-center gap-3">
                             <div className="w-16 h-16 rounded-lg bg-muted overflow-hidden flex-shrink-0">
                               <img src={item.image} alt={item.name} className="w-full h-full object-cover" />
                             </div>
@@ -87,24 +88,28 @@ export const CartDrawer = ({ isOpen, onClose, items, onUpdateQuantity, onRemove,
                               <h4 className="font-medium text-sm truncate">{item.name}</h4>
                               <p className="text-xs text-muted-foreground">${sf(item.price)}</p>
                             </div>
-                            <div className="flex items-center gap-2">
+                            <div className="order-last w-full flex items-center justify-end gap-2 sm:order-none sm:w-auto">
                               <button
+                                type="button"
+                                aria-label={`Decrease ${item.name} quantity`}
                                 onClick={() => onUpdateQuantity(item.id, item.restaurantId, item.quantity - 1)}
-                                className="w-7 h-7 rounded-full border border-border flex items-center justify-center hover:bg-muted"
+                                className="w-11 h-11 sm:w-9 sm:h-9 rounded-full border border-border flex items-center justify-center hover:bg-muted"
                               >
                                 <Minus className="w-3 h-3" />
                               </button>
                               <span className="w-6 text-center text-sm font-semibold">{item.quantity}</span>
                               <button
+                                type="button"
+                                aria-label={`Increase ${item.name} quantity`}
                                 onClick={() => onUpdateQuantity(item.id, item.restaurantId, item.quantity + 1)}
-                                className="w-7 h-7 rounded-full border border-border flex items-center justify-center hover:bg-muted"
+                                className="w-11 h-11 sm:w-9 sm:h-9 rounded-full border border-border flex items-center justify-center hover:bg-muted"
                               >
                                 <Plus className="w-3 h-3" />
                               </button>
                             </div>
                             <div className="text-right min-w-[60px]">
                               <p className="font-semibold text-sm">${sf(item.price * item.quantity)}</p>
-                              <button onClick={() => onRemove(item.id, item.restaurantId)} className="text-red-500 hover:text-red-600 mt-1">
+                              <button type="button" aria-label={`Remove ${item.name} from cart`} onClick={() => onRemove(item.id, item.restaurantId)} className="inline-flex h-11 w-11 items-center justify-center text-red-500 hover:text-red-600">
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
