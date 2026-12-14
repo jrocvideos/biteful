@@ -624,7 +624,7 @@ app.post("/api/orders/:id/confirm-payment", auth, async (req, res) => {
     
     // Fetch full order for KDS
     const orderResult = await pool.query(
-      "SELECT o.*, r.name as restaurant_name FROM orders o JOIN restaurants r ON r.id = o.restaurant_id WHERE o.id = $1",
+      "SELECT o.*, r.name as restaurant_name FROM orders o JOIN restaurants r ON o.restaurant_id = r.id WHERE o.id = $1",
       [req.params.id]
     );
     const order = orderResult.rows[0];
@@ -1789,8 +1789,8 @@ app.get("/api/seed-cuba-menu", async (req, res) => {
     { name: "La Habanera Plate", description: "Rice, black beans, grilled chicken, avocado and plantains.", price: 19.00, category: "Mains", is_popular: true, image_url: "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?w=800" },
     { name: "Roast Chicken Plate", description: "Quarter roast chicken with rice, beans and plantains.", price: 19.00, category: "Mains", is_popular: false, image_url: "https://images.unsplash.com/photo-1598103442097-8b74394b95c4?w=800" },
     { name: "El Clasico + Pop", description: "El Clasico plate with your choice of pop. Add coffee for $3.", price: 22.00, category: "Combos", is_popular: false, image_url: "https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=800" },
-    { name: "La Habanera + Pop", description: "La Habanera plate with your choice of pop. Add coffee for $3.", price: 22.00, category: "Combos", is_popular: false, image_url: "https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=800" },
-    { name: "Roast Chicken Plate + Pop", description: "Quarter roast chicken with your choice of pop.", price: 22.00, category: "Combos", is_popular: false, image_url: "https://images.unsplash.com/photo-1598103442097-8b74394b95c4?w=800" },
+    { name: "La Habanera + Pop", description: "La Habanera plate with your choice of pop. Add coffee for $3.", price: 22.00, category: "Combos", is_popular: false, image_url: "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?w=800" },
+    { name: "Roast Chicken + Pop", description: "Roast chicken plate with your choice of pop. Add coffee for $3.", price: 22.00, category: "Combos", is_popular: false, image_url: "https://images.unsplash.com/photo-1598103442097-8b74394b95c4?w=800" },
   ];
   const results = [];
   for (const item of items) {
