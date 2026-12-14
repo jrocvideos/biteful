@@ -7,6 +7,11 @@ interface User {
   email: string;
   role: string;
   first_name?: string;
+  account_status?: string;
+  is_active?: boolean;
+  deactivation_reason?: string;
+  deactivated_at?: string;
+  appeal_status?: 'pending' | 'approved' | 'rejected';
 }
 
 interface AuthContextType {
