@@ -166,7 +166,7 @@ const MenuItemCard = ({ item, restaurant, onAddToCart }: { item: MenuItem; resta
     <div className="flex-1 min-w-0">
       <div className="flex flex-wrap items-center gap-2 mb-1">
         <h3 className="font-semibold text-foreground break-words">{item.name}</h3>
-        {item.popular && <span className="px-2 py-0.5 rounded-full bg-primary text-primary-foreground text-xs font-medium">Popular</span>}
+        {item.popular && <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-xs font-medium">Popular</span>}
       </div>
       <p className="text-sm text-muted-foreground mb-2 break-words">{item.description}</p>
       <p className="font-bold text-primary">${sf(item.price)}</p>

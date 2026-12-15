@@ -53,8 +53,8 @@ function AppInner() {
             <CheckoutPage 
               items={cart.items} 
               total={cart.total} 
-              onUpdateQuantity={cart.updateQuantity} 
-              onRemove={cart.removeFromCart} 
+              onUpdateQuantity={cart.updateQuantity}
+              onRemove={cart.removeFromCart}
               onClearCart={cart.clearCart}
             />
           } />
