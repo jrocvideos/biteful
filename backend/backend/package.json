@@ -4,7 +4,9 @@
   "type": "module",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "nodemon src/server.js"
+    "dev": "nodemon src/server.js",
+    "test": "node --test test/*.test.js",
+    "check": "node --check src/server.js && node --check src/pay-rules.js && node --check src/environment-guard.js && node --check src/pay-rule-store.js && node --check src/pay-admin-routes.js && node --check src/driver-pay-service.js && node --check src/ivrs.js && node --check src/notifications.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.105.1",

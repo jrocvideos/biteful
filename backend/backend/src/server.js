@@ -13,7 +13,16 @@ import nodemailer from "nodemailer";
 import { createServer } from "http";
 import { Server } from "socket.io";
 import { initIvrs } from "./ivrs.js";
+import {
+  assertExternalSideEffectAllowed,
+  resolveRuntimeConfig,
+  runStartupSafely,
+} from "./environment-guard.js";
+import { getApprovedPayRule, requireOrderPayRule } from "./pay-rule-store.js";
+import { registerPayAdminRoutes } from "./pay-admin-routes.js";
+import { calculateDriverStatement, settleDriverOrder } from "./driver-pay-service.js";
 
+const runtime = resolveRuntimeConfig(process.env);
 const { Pool } = pkg;
 const app = express();
 const httpServer = createServer(app);
@@ -35,6 +44,7 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "sk_test_placeholder"
 // RESEND_API_KEY (preferred) or SENDGRID_API_KEY. The sender is FROM_EMAIL and must be verified
 // with that provider. Throws on failure so callers can log the reason.
 const sendEmail = async ({ to, subject, html, text }) => {
+  assertExternalSideEffectAllowed(runtime);
   const fromAddr = process.env.FROM_EMAIL || process.env.NOTIFY_EMAIL_1 || "friendlyconcierge@protonmail.com";
   const recipients = String(to).split(",").map((t) => t.trim()).filter(Boolean);
   if (process.env.RESEND_API_KEY) {
@@ -164,7 +174,7 @@ const sendRestaurantAlert = async (raw) => {
 
 // PostgreSQL connection
 const pool = new Pool({
-  connectionString: process.env.DATABASE_URL || "postgres://localhost:5432/biteful",
+  connectionString: runtime.databaseUrl,
   max: 20,                // max 20 connections in pool
   idleTimeoutMillis: 30000,   // close idle connections after 30s
   connectionTimeoutMillis: 2000, // fail fast if no connection available
@@ -493,6 +503,13 @@ app.get("/api/orders", async (req, res) => {
 
 app.post("/api/orders", auth, async (req, res) => {
   const { restaurant_id, items, tip = 0, customer_address, customer_lat, customer_lng, special_instructions } = req.body;
+  if (runtime.appEnv === "production") {
+    try {
+      assertExternalSideEffectAllowed(runtime, { user: req.user });
+    } catch (error) {
+      return res.status(error.status || 403).json({ error: error.message, code: error.code });
+    }
+  }
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -510,9 +527,11 @@ app.post("/api/orders", auth, async (req, res) => {
       orderItems.push({ ...item, quantity: qty, unit_price: price });
     }
 
-    const restResult = await client.query("SELECT commission_rate, province FROM restaurants WHERE id = $1", [restaurant_id]);
+    const restResult = await client.query("SELECT commission_rate, province, country FROM restaurants WHERE id = $1", [restaurant_id]);
     if (!restResult.rows.length) throw new Error("Restaurant not found");
-    const province = restResult.rows[0].province || "BC";
+    const province = restResult.rows[0].province;
+    const country = restResult.rows[0].country;
+    const payRule = await getApprovedPayRule(pool, { country, region: province, at: new Date() });
     const region = await getRegion(province);
     const regionErr = regionProblem(region, province);
     if (regionErr) { const e = new Error(regionErr); e.status = 422; throw e; }
@@ -539,9 +558,9 @@ app.post("/api/orders", auth, async (req, res) => {
 
     const orderId = uuidv4();
     await client.query(
-      `INSERT INTO orders (id, customer_id, restaurant_id, subtotal, tax, delivery_fee, service_fee, tip, total, driver_base_pay, driver_total, commission_amount, biteful_net, status, customer_address, customer_lat, customer_lng, special_instructions, province, fee_breakdown) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+      `INSERT INTO orders (id, customer_id, restaurant_id, subtotal, tax, delivery_fee, service_fee, tip, total, driver_base_pay, driver_total, commission_amount, biteful_net, status, customer_address, customer_lat, customer_lng, special_instructions, province, fee_breakdown, country, currency, distance_unit, pay_rule_version_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)`,
       [orderId, req.user.id, restaurant_id, subtotal, tax, delivery_fee, service_fee, tip, total,
-       driver_delivery, driver_total, commission_amount, boufet_net, "pending_payment", customer_address, customer_lat || 0, customer_lng || 0, special_instructions, region.province, JSON.stringify({ lines: quote.lines, delivery_type: req.body.delivery_type || "asap", commission_pct: commission })]
+       driver_delivery, driver_total, commission_amount, boufet_net, "pending_payment", customer_address, customer_lat || 0, customer_lng || 0, special_instructions, region.province, JSON.stringify({ lines: quote.lines, delivery_type: req.body.delivery_type || "asap", commission_pct: commission }), country.toUpperCase(), payRule.currency, payRule.distanceUnit, payRule.id]
     );
     
     for (const item of orderItems) {
@@ -590,7 +609,7 @@ app.post("/api/orders", auth, async (req, res) => {
     res.json({ order_id: orderId, total, status: "pending_payment", province: region.province, lines: quote.lines });
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
-    res.status(err.status || 500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message, code: err.code });
   } finally {
     client.release();
   }
@@ -599,13 +618,18 @@ app.post("/api/orders", auth, async (req, res) => {
 // Stripe payment intent
 app.post("/api/orders/:id/pay", auth, async (req, res) => {
   try {
+    assertExternalSideEffectAllowed(runtime, { user: req.user });
     const orderResult = await pool.query("SELECT * FROM orders WHERE id = $1", [req.params.id]);
     if (orderResult.rows.length === 0) return res.status(404).json({ error: "Order not found" });
     const order = orderResult.rows[0];
     
+    const currency = String(order.currency || "").toLowerCase();
+    if (!["cad", "usd"].includes(currency)) {
+      return res.status(422).json({ error: "The order has no explicit supported settlement currency.", code: "CURRENCY_REQUIRED" });
+    }
     const paymentIntent = await stripe.paymentIntents.create({
       amount: Math.round(order.total * 100),
-      currency: "usd",
+      currency,
       metadata: { order_id: order.id },
     });
     
@@ -614,7 +638,7 @@ app.post("/api/orders/:id/pay", auth, async (req, res) => {
     
     res.json({ client_secret: paymentIntent.client_secret });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message, code: err.code });
   }
 });
 
@@ -632,7 +656,7 @@ app.post("/api/orders/:id/confirm-payment", auth, async (req, res) => {
     
     // Fetch order items
     const itemsResult = await pool.query(
-      "SELECT mi.name, oi.quantity FROM order_items oi JOIN menu_items mi ON oi.menu_item_id = mi.id WHERE oi.order_id = $1",
+      "SELECT mi.name, oi.quantity FROM order_items oi JOIN menu_items mi ON mi.id = oi.menu_item_id WHERE oi.order_id = $1",
       [req.params.id]
     );
     
@@ -686,7 +710,14 @@ async function matchDriver(orderId) {
   try {
     const orderResult = await pool.query("SELECT * FROM orders WHERE id = $1", [orderId]);
     const order = orderResult.rows[0];
-    
+    if (!order) return;
+    await requireOrderPayRule(pool, order, new Date());
+    if (!runtime.externalSideEffects) {
+      console.log(`[DRIVER MATCH SUPPRESSED] ${runtime.appEnv} order ${orderId}`);
+      return;
+    }
+    assertExternalSideEffectAllowed(runtime, { user: { id: order.customer_id } });
+
     const restResult = await pool.query("SELECT lat, lng FROM restaurants WHERE id = $1", [order.restaurant_id]);
     const restaurant = restResult.rows[0];
     
@@ -720,22 +751,27 @@ async function matchDriver(orderId) {
 // The driver comes from the login token, not the request body, and only one driver can win an order.
 app.post("/api/orders/:id/driver-accept", driverOnly, async (req, res) => {
   try {
+    // Kimi's pay-rule and side-effect checks, then the atomic one-driver-only update.
+    const orderResult = await pool.query("SELECT * FROM orders WHERE id = $1", [req.params.id]);
+    const order = orderResult.rows[0];
+    if (!order) return res.status(404).json({ error: "Order not found" });
+    await requireOrderPayRule(pool, order, new Date());
     const driverId = req.user.id;
+    if (runtime.appEnv === "production") assertExternalSideEffectAllowed(runtime, { user: { id: driverId } });
     const driverName = req.body.driver_name || req.user.first_name || "Boufet Driver";
     const result = await pool.query(
-      "UPDATE orders SET status = 'driver_assigned', driver_id = $2, driver_name = $3 WHERE id = $1 AND status NOT IN ('driver_assigned','driver_at_restaurant','picked_up','out_for_delivery','arrived','delivered','cancelled') RETURNING id",
+      "UPDATE orders SET status = 'driver_assigned', driver_id = $2, driver_name = $3, driver_accepted_at = NOW() WHERE id = $1 AND status NOT IN ('driver_assigned','driver_at_restaurant','picked_up','out_for_delivery','arrived','delivered','cancelled') RETURNING id",
       [req.params.id, driverId, driverName]
     );
     if (result.rowCount === 0) {
-      const exists = await pool.query("SELECT 1 FROM orders WHERE id = $1", [req.params.id]);
-      return exists.rowCount ? res.status(409).json({ error: "Already taken" }) : res.status(404).json({ error: "Order not found" });
+      return res.status(409).json({ error: "Already taken" });
     }
     io.emit("job_taken", req.params.id);
     io.emit("order_update", { order_id: req.params.id, status: "driver_assigned", driver_name: driverName, driver_id: driverId, message: "Driver is on the way" });
     activeOrders.delete(req.params.id);
     res.json({ status: "driver_assigned" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message, code: err.code });
   }
 });
 
@@ -779,16 +815,22 @@ app.post("/api/orders/:id/status", driverOrKds, async (req, res) => {
   }
   
   try {
-    let query = "UPDATE orders SET status = $1";
-    const params = [status, req.params.id];
-    if (status === 'picked_up' || status === 'out_for_delivery') query = "UPDATE orders SET status = $1, picked_up_at = COALESCE(picked_up_at, NOW()) WHERE id = $2";
-    else if (status === 'delivered') query = "UPDATE orders SET status = $1, delivered_at = NOW() WHERE id = $2";
-    else if (status === 'preparing') query = "UPDATE orders SET status = $1, accepted_at = NOW() WHERE id = $2";
-    else if (status === 'ready') query = "UPDATE orders SET status = $1 WHERE id = $2";
-    else if (status === 'cancelled') query = "UPDATE orders SET status = $1, cancelled_at = NOW() WHERE id = $2";
-    else query = "UPDATE orders SET status = $1 WHERE id = $2";
-    
-    await pool.query(query, params);
+    let settlement = null;
+    if (status === 'delivered' || status === 'cancelled') {
+      settlement = await settleDriverOrder(pool, {
+        orderId: req.params.id,
+        status,
+        engagedDistance: req.body.engaged_distance,
+        distanceUnit: req.body.distance_unit,
+        transportMode: req.body.transport_mode,
+        perTripPolicyTopUp: runtime.perTripPolicyTopUp,
+      });
+    } else {
+      let query = "UPDATE orders SET status = $1 WHERE id = $2";
+      if (status === 'picked_up' || status === 'out_for_delivery') query = "UPDATE orders SET status = $1, picked_up_at = COALESCE(picked_up_at, NOW()) WHERE id = $2";
+      else if (status === 'preparing') query = "UPDATE orders SET status = $1, accepted_at = NOW() WHERE id = $2";
+      await pool.query(query, [status, req.params.id]);
+    }
     
     if (status === 'delivered') {
       await pool.query("UPDATE driver_locations SET is_on_delivery = false WHERE driver_id = (SELECT driver_id FROM orders WHERE id = $1)", [req.params.id]);
@@ -805,17 +847,23 @@ app.post("/api/orders/:id/status", driverOrKds, async (req, res) => {
       );
       const order = orderResult.rows[0];
       if (order) {
-        const jobPayload = jobPayloadFor((await loadJobOrder(req.params.id)) || order);
-        io.to('drivers_online').emit('new_job', jobPayload);
-        io.emit('new_job', jobPayload);
-        console.log('new_job emitted for order:', req.params.id);
+        await requireOrderPayRule(pool, order, new Date());
+        if (runtime.externalSideEffects) {
+          assertExternalSideEffectAllowed(runtime, { user: { id: order.customer_id } });
+          const jobPayload = jobPayloadFor((await loadJobOrder(req.params.id)) || order);
+          io.to('drivers_online').emit('new_job', jobPayload);
+          io.emit('new_job', jobPayload);
+          console.log('new_job emitted for order:', req.params.id);
+        } else {
+          console.log(`[DRIVER OFFER SUPPRESSED] ${runtime.appEnv} order ${req.params.id}`);
+        }
       }
     }
 
     io.emit("order_update", { order_id: req.params.id, status: req.body.status });
-    res.json({ status });
+    res.json({ status, settlement });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message, code: err.code });
   }
 });
 
@@ -871,25 +919,30 @@ app.get("/api/orders/:id/track", async (req, res) => {
 
 // ==================== DRIVER DASHBOARD ====================
 app.get("/api/drivers/earnings", auth, async (req, res) => {
-  // Vancouver calendar day/week. Pay = base + 100% of tips. Only delivered orders count.
+  // Final settled pay includes base, incentives, distance, separate top-ups, and 100% of tips.
+  // Cancelled assignments count when a driver had already accepted and earned engaged-time pay.
   try {
     const mid = "(date_trunc('day', NOW() AT TIME ZONE 'America/Vancouver') AT TIME ZONE 'America/Vancouver')";
+    const eventTime = "COALESCE(delivered_at, cancelled_at, created_at)";
     const sum = (where) => pool.query(
-      `SELECT COALESCE(SUM(COALESCE(driver_base_pay,0) + COALESCE(tip,0)),0)::float AS earnings,
-              COALESCE(SUM(COALESCE(driver_base_pay,0)),0)::float AS base,
+      `SELECT COALESCE(SUM(COALESCE(driver_total,0)),0)::float AS earnings,
+              COALESCE(SUM(COALESCE(driver_base_pay,0) + COALESCE(driver_peak_bonus,0) + COALESCE(driver_incentive_bonus,0)),0)::float AS base,
               COALESCE(SUM(COALESCE(tip,0)),0)::float AS tips,
+              COALESCE(SUM(COALESCE(driver_distance_pay,0)),0)::float AS distance,
+              COALESCE(SUM(COALESCE(driver_legal_top_up,0)),0)::float AS legal_top_up,
+              COALESCE(SUM(COALESCE(driver_policy_top_up,0)),0)::float AS policy_top_up,
               COUNT(*)::int AS trips
-       FROM orders WHERE driver_id = $1 AND status = 'delivered' AND ${where}`, [req.user.id]);
+       FROM orders WHERE driver_id = $1 AND status IN ('delivered','cancelled') AND ${where}`, [req.user.id]);
     const [today, week, lifetime, daily] = await Promise.all([
-      sum(`COALESCE(delivered_at, created_at) >= ${mid}`),
-      sum(`COALESCE(delivered_at, created_at) >= ${mid} - INTERVAL '6 days'`),
+      sum(`${eventTime} >= ${mid}`),
+      sum(`${eventTime} >= ${mid} - INTERVAL '6 days'`),
       sum("TRUE"),
       pool.query(
-        `SELECT to_char(COALESCE(delivered_at, created_at)::timestamptz AT TIME ZONE 'America/Vancouver', 'YYYY-MM-DD') AS day,
-                COALESCE(SUM(COALESCE(driver_base_pay,0) + COALESCE(tip,0)),0)::float AS earnings,
+        `SELECT to_char(${eventTime}::timestamptz AT TIME ZONE 'America/Vancouver', 'YYYY-MM-DD') AS day,
+                COALESCE(SUM(COALESCE(driver_total,0)),0)::float AS earnings,
                 COUNT(*)::int AS trips
-         FROM orders WHERE driver_id = $1 AND status = 'delivered'
-           AND COALESCE(delivered_at, created_at) >= ${mid} - INTERVAL '6 days'
+         FROM orders WHERE driver_id = $1 AND status IN ('delivered','cancelled')
+           AND ${eventTime} >= ${mid} - INTERVAL '6 days'
          GROUP BY 1 ORDER BY 1`, [req.user.id]),
     ]);
     res.json({ today: today.rows[0], week: week.rows[0], lifetime: lifetime.rows[0], daily: daily.rows });
@@ -904,16 +957,19 @@ app.get("/api/drivers/earnings/detail", auth, async (req, res) => {
     const period = req.query.period || 'today'; // today, week, month
     let dateFilter;
     switch (period) {
-      case 'week': dateFilter = "delivered_at >= " + VAN_MIDNIGHT + " - INTERVAL '6 days'"; break;
-      case 'month': dateFilter = "delivered_at >= " + VAN_MIDNIGHT + " - INTERVAL '29 days'"; break;
-      default: dateFilter = "delivered_at >= " + VAN_MIDNIGHT;
+      case 'week': dateFilter = "COALESCE(delivered_at, cancelled_at) >= " + VAN_MIDNIGHT + " - INTERVAL '6 days'"; break;
+      case 'month': dateFilter = "COALESCE(delivered_at, cancelled_at) >= " + VAN_MIDNIGHT + " - INTERVAL '29 days'"; break;
+      default: dateFilter = "COALESCE(delivered_at, cancelled_at) >= " + VAN_MIDNIGHT;
     }
     
     const result = await pool.query(
-      `SELECT id, restaurant_id, delivery_fee, tip, driver_total, driver_base_pay, delivered_at, commission_amount
-       FROM orders 
-       WHERE driver_id = $1 AND ${dateFilter} AND status = 'delivered'
-       ORDER BY delivered_at DESC`,
+      `SELECT id, restaurant_id, delivery_fee, tip, driver_total, driver_base_pay,
+              driver_peak_bonus, driver_incentive_bonus, driver_distance_pay,
+              driver_legal_top_up, driver_policy_top_up, delivered_at, cancelled_at,
+              commission_amount, status, currency, distance_unit
+       FROM orders
+       WHERE driver_id = $1 AND ${dateFilter} AND status IN ('delivered','cancelled')
+       ORDER BY COALESCE(delivered_at, cancelled_at) DESC`,
       [req.user.id]
     );
     
@@ -925,11 +981,20 @@ app.get("/api/drivers/earnings/detail", auth, async (req, res) => {
         restaurant: restResult.rows[0]?.name || 'Unknown',
         deliveryFee: order.delivery_fee,
         deliveryEarned: Number(order.driver_base_pay || 0),
+        peakBonus: Number(order.driver_peak_bonus || 0),
+        incentiveBonus: Number(order.driver_incentive_bonus || 0),
+        distanceEarned: Number(order.driver_distance_pay || 0),
+        legalTopUp: Number(order.driver_legal_top_up || 0),
+        policyTopUp: Number(order.driver_policy_top_up || 0),
         tip: order.tip,
         tipEarned: Number(order.tip || 0),
-        totalEarned: Number(order.driver_base_pay || 0) + Number(order.tip || 0),
+        totalEarned: Number(order.driver_total || 0),
         commissionTaken: order.commission_amount,
-        deliveredAt: order.delivered_at
+        currency: order.currency,
+        distanceUnit: order.distance_unit,
+        status: order.status,
+        deliveredAt: order.delivered_at,
+        cancelledAt: order.cancelled_at
       };
     }));
     
@@ -968,7 +1033,8 @@ const BC_PRICING = {
   standard_fee_pct: 0.02,
   small_order: { threshold: 15, fee: 2.0 },
   commission_pct_default: 20,
-  driver: { delivery_fee_share: 0.5, min_engaged_hourly: 21.90, min_per_km: 0.35 },
+  // Quote-time base offer only. Legal minimums and distance rules come from pay_rule_versions.
+  driver: { delivery_fee_share: 0.5 },
   promos: {},
   sources: [
     "PST exemption for meals: gov.bc.ca PST exemptions",
@@ -998,9 +1064,8 @@ const ensurePricingTables = async () => {
     await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS province TEXT");
     await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS fee_breakdown JSONB");
     console.log("[PRICING] regions ready");
-  } catch (err) { console.error("[PRICING] setup failed:", err.message); }
+  } catch (err) { console.error("[PRICING] setup failed:", err.message); throw err; }
 };
-ensurePricingTables();
 
 let pricingCache = { at: 0, rows: new Map() };
 const getRegion = async (province) => {
@@ -1008,7 +1073,8 @@ const getRegion = async (province) => {
     const r = await pool.query("SELECT province, name, enabled, settings FROM pricing_regions");
     pricingCache = { at: Date.now(), rows: new Map(r.rows.map((x) => [x.province, x])) };
   }
-  return pricingCache.rows.get(String(province || "BC").toUpperCase()) || null;
+  if (!province) return null;
+  return pricingCache.rows.get(String(province).toUpperCase()) || null;
 };
 const regionProblem = (region, province) => {
   if (!region) return `Boufet isn't set up for ${province || "this area"} yet.`;
@@ -1093,7 +1159,7 @@ const priceQuote = ({ settings: s, subtotal, deliveryTime = "asap", tip = 0, pro
 app.get("/api/pricing/quote", async (req, res) => {
   try {
     const { restaurant_id, subtotal, delivery_time, tip, promo } = req.query;
-    let province = "BC", category = "food";
+    let province = null, category = "food";
     if (restaurant_id) {
       const r = await pool.query("SELECT province FROM restaurants WHERE id = $1", [restaurant_id]).catch(() => ({ rows: [] }));
       if (r.rows[0]?.province) province = r.rows[0].province;
@@ -1282,21 +1348,26 @@ app.get("/", (req, res) => {
   res.json({ name: "Boufet API", status: "running", version: "1.0.0" });
 });
 
-// Self-ping every 4 minutes to prevent Railway 10min timeout
-const SELF_URL = process.env.RAILWAY_PUBLIC_DOMAIN 
-  ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}/health`
-  : `http://localhost:${process.env.PORT || 3001}/health`;
-
-setInterval(async () => {
-  try {
-    const { default: https } = await import(SELF_URL.startsWith("https") ? "https" : "http");
-    https.get(SELF_URL, (res) => {
-      console.log(`[keepalive] ping ${res.statusCode} ${new Date().toISOString()}`);
-    }).on("error", (e) => console.error("[keepalive] error:", e.message));
-  } catch(e) {
-    console.error("[keepalive] failed:", e.message);
-  }
-}, 4 * 60 * 1000);
+// Optional production-only self-ping. Never starts in staging or other non-production environments.
+const startKeepalive = () => {
+  if (!runtime.keepalive || runtime.appEnv !== "production") return null;
+  assertExternalSideEffectAllowed(runtime);
+  const selfUrl = process.env.RAILWAY_PUBLIC_DOMAIN
+    ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}/health`
+    : `http://localhost:${process.env.PORT || 3001}/health`;
+  const timer = setInterval(async () => {
+    try {
+      const { default: transport } = await import(selfUrl.startsWith("https") ? "https" : "http");
+      transport.get(selfUrl, (res) => {
+        console.log(`[keepalive] ping ${res.statusCode} ${new Date().toISOString()}`);
+      }).on("error", (error) => console.error("[keepalive] error:", error.message));
+    } catch (error) {
+      console.error("[keepalive] failed:", error.message);
+    }
+  }, 4 * 60 * 1000);
+  timer.unref();
+  return timer;
+};
 
 // ==================== IVRS ====================
 initIvrs(app);
@@ -1308,16 +1379,18 @@ const PORT = process.env.PORT || 3001;
 // DRIVER SHIFT TIMER - BC Regulations
 // ============================================
 
-const PROVINCE_LIMITS = {
-  'BC': { maxHours: 12, breakAfterHours: 8, resetHours: 6, minWage: 21.42, kmRate: 0.35 },
-  'ON': { maxHours: 12, breakAfterHours: 8, resetHours: 6, minWage: 16.55, kmRate: 0.35 },
-  'AB': { maxHours: 12, breakAfterHours: 8, resetHours: 6, minWage: 15.00, kmRate: 0.35 },
-  'QC': { maxHours: 12, breakAfterHours: 8, resetHours: 6, minWage: 15.75, kmRate: 0.35 },
-  'default': { maxHours: 12, breakAfterHours: 8, resetHours: 6, minWage: 15.00, kmRate: 0.35 }
-};
+// Boufet's operational shift policy is not a provincial wage rule. Pay rates and distance
+// allowances come only from approved pay_rule_versions; unknown jurisdictions never inherit BC.
+const BOUFET_SHIFT_POLICY = Object.freeze({ maxHours: 12, breakAfterHours: 8, resetHours: 6 });
 
 function getShiftLimits(province) {
-  return PROVINCE_LIMITS[province?.toUpperCase()] || PROVINCE_LIMITS['default'];
+  if (!/^[A-Z]{2,3}$/.test(String(province || "").toUpperCase())) {
+    const error = new Error("A specific province is required; no default provincial pay rule is applied.");
+    error.code = "JURISDICTION_REVIEW_REQUIRED";
+    error.status = 422;
+    throw error;
+  }
+  return BOUFET_SHIFT_POLICY;
 }
 
 // Auto-create driver_shifts table on startup
@@ -1339,9 +1412,9 @@ const createDriverShiftsTable = async () => {
     console.log('[DB] driver_shifts table ready');
   } catch (err) {
     console.error('[DB] Failed to create driver_shifts table:', err.message);
+    throw err;
   }
 };
-createDriverShiftsTable();
 
 // Email-verification columns on users (safe to run every startup)
 const ensureUserVerificationColumns = async () => {
@@ -1357,9 +1430,9 @@ const ensureUserVerificationColumns = async () => {
     console.log("[DB] users email-verification columns ready");
   } catch (err) {
     console.error("[DB] Failed to add email-verification columns:", err.message);
+    throw err;
   }
 };
-ensureUserVerificationColumns();
 
 // Driver pay = base + 100% of tips (BC rule). Earlier orders stored only 40% of the tip;
 // this corrects driver_total and the platform net on any row that still has the old split.
@@ -1373,15 +1446,14 @@ const fixDriverTipShare = async () => {
          AND (driver_total IS DISTINCT FROM COALESCE(driver_base_pay,0) + COALESCE(tip,0)
           OR ROUND(biteful_net::numeric, 2) IS DISTINCT FROM ROUND((COALESCE(total,0) - (COALESCE(subtotal,0) - COALESCE(commission_amount,0)) - (COALESCE(driver_base_pay,0) + COALESCE(tip,0)) - COALESCE(tax,0))::numeric, 2))`);
     if (r.rowCount) console.log(`[PAY] corrected driver pay (100% tips) and Boufet net on ${r.rowCount} orders`);
-  } catch (err) { console.error("[PAY] tip-share correction skipped:", err.message); }
+  } catch (err) { console.error("[PAY] tip-share correction failed:", err.message); throw err; }
 };
-fixDriverTipShare();
 
 // GET /api/driver/shift-status
 app.get('/api/driver/shift-status', auth, async (req, res) => {
   try {
     const driverId = req.user.id;
-    const province = (req.query.province || 'BC').toUpperCase();
+    const province = String(req.query.province || "").toUpperCase();
     const limits = getShiftLimits(province);
 
     const todayStart = new Date();
@@ -1424,7 +1496,7 @@ app.get('/api/driver/shift-status', auth, async (req, res) => {
 app.post('/api/driver/shift-start', auth, async (req, res) => {
   try {
     const driverId = req.user.id;
-    const province = (req.body.province || 'BC').toUpperCase();
+    const province = String(req.body.province || "").toUpperCase();
     const limits = getShiftLimits(province);
 
     const existing = await pool.query(`SELECT * FROM driver_shifts WHERE driver_id = $1 AND status = 'active'`, [driverId]);
@@ -1460,7 +1532,7 @@ app.post('/api/driver/shift-end', auth, async (req, res) => {
 app.post('/api/driver/shift-heartbeat', auth, async (req, res) => {
   try {
     const driverId = req.user.id;
-    const province = (req.body.province || 'BC').toUpperCase();
+    const province = String(req.body.province || "").toUpperCase();
     const limits = getShiftLimits(province);
 
     const result = await pool.query(`SELECT * FROM driver_shifts WHERE driver_id = $1 AND status = 'active'`, [driverId]);
@@ -1545,21 +1617,29 @@ app.post('/api/orders/:id/ready-for-pickup', async (req, res) => {
     const orderResult = await pool.query('SELECT * FROM orders WHERE id = $1', [orderId]);
     const order = orderResult.rows[0];
     if (!order) return res.status(404).json({ error: 'Order not found' });
+    await requireOrderPayRule(pool, order, new Date());
 
     await pool.query('UPDATE orders SET status = $1 WHERE id = $2', ['ready', orderId]);
     io.emit('order_update', { order_id: orderId, status: 'ready', message: 'Ready for Pickup' });
 
+    let driverOfferSuppressed = false;
     if (order.order_type === 'delivery' || !order.order_type) {
-      const jobPayload = jobPayloadFor((await loadJobOrder(orderId)) || order);
-      activeOrders.set(orderId, jobPayload);
-      io.to('drivers_online').emit('new_job', jobPayload);
-      console.log('Emitted new_job for ' + orderId + ' to ' + onlineDrivers.size + ' drivers');
+      if (runtime.externalSideEffects) {
+        assertExternalSideEffectAllowed(runtime, { user: { id: order.customer_id } });
+        const jobPayload = jobPayloadFor((await loadJobOrder(orderId)) || order);
+        activeOrders.set(orderId, jobPayload);
+        io.to('drivers_online').emit('new_job', jobPayload);
+        console.log('Emitted new_job for ' + orderId + ' to ' + onlineDrivers.size + ' drivers');
+      } else {
+        driverOfferSuppressed = true;
+        console.log(`[DRIVER OFFER SUPPRESSED] ${runtime.appEnv} order ${orderId}`);
+      }
     }
 
-    res.json({ success: true, status: 'ready', drivers_notified: onlineDrivers.size });
+    res.json({ success: true, status: 'ready', drivers_notified: driverOfferSuppressed ? 0 : onlineDrivers.size, driver_offer_suppressed: driverOfferSuppressed });
   } catch (err) {
     console.error('ready-for-pickup error:', err);
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message, code: err.code });
   }
 });
 
@@ -1611,16 +1691,24 @@ app.post('/api/orders/:id/driver-decline', driverOnly, async (req, res) => {
 app.post('/api/orders/:id/status', async (req, res) => {
   try {
     const orderId = req.params.id;
-    const { status, picked_up_at, delivered_at, wait_minutes, wait_fee } = req.body;
-    
-    await pool.query('UPDATE orders SET status = $1 WHERE id = $2', [status, orderId]);
-    
+    const { status, picked_up_at, wait_minutes, wait_fee } = req.body;
+    let settlement = null;
+    if (status === 'delivered' || status === 'cancelled') {
+      settlement = await settleDriverOrder(pool, {
+        orderId,
+        status,
+        engagedDistance: req.body.engaged_distance,
+        distanceUnit: req.body.distance_unit,
+        transportMode: req.body.transport_mode,
+        perTripPolicyTopUp: runtime.perTripPolicyTopUp,
+      });
+    } else {
+      await pool.query('UPDATE orders SET status = $1 WHERE id = $2', [status, orderId]);
+    }
+
     if (picked_up_at) {
       await pool.query('UPDATE orders SET picked_up_at = $1, wait_minutes = $2, wait_fee = $3 WHERE id = $4',
         [picked_up_at, wait_minutes || 0, wait_fee || 0, orderId]);
-    }
-    if (delivered_at) {
-      await pool.query('UPDATE orders SET delivered_at = $1 WHERE id = $2', [delivered_at, orderId]);
     }
 
     const msgMap = { 'out_for_delivery': 'Out for delivery', 'delivered': 'Delivered!' };
@@ -1632,19 +1720,15 @@ app.post('/api/orders/:id/status', async (req, res) => {
       io.to("cgo").emit("status_change", { order_id: orderId, status, revenue: revResult.rows[0]?.total || 0 });
     }
 
-    res.json({ success: true, status });
+    res.json({ success: true, status, settlement });
   } catch (err) {
     console.error('status update error:', err);
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message, code: err.code });
   }
 });
 
 
-httpServer.listen(PORT, () => {
-  console.log(`Boufet API running on port ${PORT}`);
-  console.log(`Health check: http://localhost:${PORT}/health`);
-  console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
-});
+// The listener starts only after database identity verification and any explicitly enabled jobs.
 
 // ==================== SEED RESTAURANTS ====================
 app.post("/api/seed-restaurants", async (req, res) => {
@@ -2044,9 +2128,9 @@ const createMessagesTable = async () => {
     console.log('[DB] order_messages table ready');
   } catch (err) {
     console.error('[DB] Failed to create order_messages table:', err.message);
+    throw err;
   }
 };
-createMessagesTable();
 
 // POST /api/orders/:id/message — restaurant sends message to customer
 app.post("/api/orders/:id/message", async (req, res) => {
@@ -2140,6 +2224,34 @@ app.post("/api/orders/:id/messages/read", async (req, res) => {
   }
 
 });
-// deploy Tue  9 Jun 2026 01:47:35 PDT
-// deploy Tue  9 Jun 2026 01:56:37 PDT
+registerPayAdminRoutes({ app, pool, auth, calculateDriverStatement, runtime });
+
+runStartupSafely({
+  env: process.env,
+  pool,
+  migrate: async () => {
+    await ensurePricingTables();
+    await createDriverShiftsTable();
+    await ensureUserVerificationColumns();
+    await createMessagesTable();
+  },
+  backfill: fixDriverTipShare,
+  listen: () => new Promise((resolve, reject) => {
+    httpServer.once("error", reject);
+    httpServer.listen(PORT, () => {
+      httpServer.off("error", reject);
+      console.log(`Boufet API running on port ${PORT}`);
+      console.log(`Health check: http://localhost:${PORT}/health`);
+      console.log(`Environment: ${runtime.appEnv}`);
+      startKeepalive();
+      resolve();
+    });
+  }),
+}).then(({ identity }) => {
+  console.log(`[STARTUP] verified ${identity.appEnv} database ${identity.databaseName}`);
+}).catch((error) => {
+  console.error(`[STARTUP BLOCKED] ${error.code || "STARTUP_FAILED"}: ${error.message}`);
+  process.exitCode = 1;
+});
+
 export { app, pool, io };

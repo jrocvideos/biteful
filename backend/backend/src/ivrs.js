@@ -1,7 +1,9 @@
 import { Vonage } from '@vonage/server-sdk';
 import { createClient } from '@supabase/supabase-js';
 import { dispatchNotification } from './notifications.js';
+import { assertExternalSideEffectAllowed, resolveRuntimeConfig } from './environment-guard.js';
 
+const runtime = resolveRuntimeConfig(process.env);
 const vonage = new Vonage({ apiKey: process.env.VONAGE_API_KEY, apiSecret: process.env.VONAGE_API_SECRET });
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 const VONAGE_NUMBER = process.env.VONAGE_NUMBER;
@@ -50,12 +52,21 @@ async function escalateCall(callId, reason, hard = false) {
 }
 
 async function notifyCustomer(orderId, message) {
+  assertExternalSideEffectAllowed(runtime);
   const { data: order } = await supabase.from("orders").select("customer_phone").eq("id", orderId).single();
   if (!order?.customer_phone) return;
   try { await vonage.sms.send({ to: order.customer_phone, from: VONAGE_NUMBER, text: message }); } catch (err) { console.error("[IVRS] SMS failed:", err.message); }
 }
 
 export function initIvrs(app) {
+  app.use("/ivrs", (req, res, next) => {
+    try {
+      assertExternalSideEffectAllowed(runtime);
+      next();
+    } catch (error) {
+      res.status(error.status || 503).json({ error: error.message, code: error.code });
+    }
+  });
 
   app.get("/ivrs/incoming", async (req, res) => {
     const caller = req.query.from || req.query.caller || "unknown";
@@ -200,9 +211,11 @@ export function initIvrs(app) {
 }
 
 export async function callRestaurant(restaurantPhone, orderDetails) {
+  assertExternalSideEffectAllowed(runtime);
   try { await vonage.voice.createOutboundCall({ to: [{ type: "phone", number: restaurantPhone }], from: { type: "phone", number: VONAGE_NUMBER }, ncco: [{ action: "talk", text: `New Boufet order received. ${orderDetails}. Press 1 to confirm or press 2 to decline.`, language: "en-US", style: 2 }, { action: "input", type: ["dtmf"], dtmf: { maxDigits: 1, timeOut: 10 }, eventUrl: [`${BASE_URL}/ivrs/restaurant-response`] }] }); } catch (err) { console.error("[IVRS] Restaurant call failed:", err.message); }
 }
 
 export async function callDriver(driverPhone, jobDetails) {
+  assertExternalSideEffectAllowed(runtime);
   try { await vonage.voice.createOutboundCall({ to: [{ type: "phone", number: driverPhone }], from: { type: "phone", number: VONAGE_NUMBER }, ncco: [{ action: "talk", text: `New Boufet delivery available. ${jobDetails}. Press 1 to accept or press 2 to decline.`, language: "en-US", style: 2 }, { action: "input", type: ["dtmf"], dtmf: { maxDigits: 1, timeOut: 10 }, eventUrl: [`${BASE_URL}/ivrs/driver-response`] }] }); } catch (err) { console.error("[IVRS] Driver call failed:", err.message); }
 }
