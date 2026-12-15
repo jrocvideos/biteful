@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { CartDrawer } from './components/CartDrawer';
+import { SeoManager } from './components/SeoManager';
 import { HomePage } from './pages/HomePage';
 import { AuthProvider } from './lib/auth';
 import { useCart } from './hooks/useCart';
@@ -24,6 +25,7 @@ const OrderTracking = lazy(() => import('./pages/OrderTracking').then((module) =
 const DriverDownload = lazy(() => import('./pages/DriverDownload').then((module) => ({ default: module.DriverDownload })));
 const YolandaDashboard = lazy(() => import('./pages/YolandaDashboard').then((module) => ({ default: module.YolandaDashboard })));
 const CTODashboard = lazy(() => import('./pages/CTODashboard').then((module) => ({ default: module.CTODashboard })));
+const VancouverFoodDeliveryPage = lazy(() => import('./pages/VancouverFoodDeliveryPage').then((module) => ({ default: module.VancouverFoodDeliveryPage })));
 
 const PageLoading = () => (
   <div className="flex min-h-[50vh] items-center justify-center px-4 text-sm text-muted-foreground" role="status" aria-live="polite">
@@ -38,19 +40,21 @@ function AppInner() {
 
   return (
     <div className="min-h-screen bg-background text-foreground">
+      <SeoManager />
       {!isBiz && <Header cartCount={cart.itemCount} onCartClick={() => cart.setIsOpen(true)} />}
       <Suspense fallback={<PageLoading />}>
         <Routes>
 
           <Route path="/" element={<HomePage />} />
           <Route path="/restaurants" element={<RestaurantsPage onAddToCart={cart.addToCart} />} />
+          <Route path="/vancouver-food-delivery" element={<VancouverFoodDeliveryPage />} />
           <Route path="/restaurant/:id" element={<RestaurantDetail onAddToCart={cart.addToCart} />} />
           <Route path="/checkout" element={
             <CheckoutPage 
               items={cart.items} 
               total={cart.total} 
-              onUpdateQuantity={cart.updateQuantity}
-              onRemove={cart.removeFromCart}
+              onUpdateQuantity={cart.updateQuantity} 
+              onRemove={cart.removeFromCart} 
               onClearCart={cart.clearCart}
             />
           } />

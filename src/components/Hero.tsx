@@ -68,7 +68,7 @@ export const Hero = () => {
               </span>
             </h1>
             <p className="text-lg text-muted-foreground mb-8 max-w-lg">
-              Order from the best local restaurants in your neighborhood. Fresh, fast, and fair — we take less so they keep more.
+              Order food delivery from local restaurants in {city.name}. Fresh, fast, and fair — we take less so they keep more.
             </p>
             <form id="location-search" onSubmit={findRestaurants} className="mb-6" noValidate>
               <label htmlFor="hero-postal-code" className="sr-only">Canadian postal code or U.S. ZIP code</label>
@@ -125,7 +125,11 @@ export const Hero = () => {
             <div className="relative rounded-3xl overflow-hidden shadow-2xl">
               <img
                 src="https://images.unsplash.com/photo-1504674900247-0877df9cc836?auto=format&fit=crop&w=800&q=80"
-                alt="Delicious food"
+                alt="Selection of freshly prepared restaurant dishes"
+                width="800"
+                height="533"
+                loading="eager"
+                fetchPriority="high"
                 className="w-full h-auto"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-transparent" />

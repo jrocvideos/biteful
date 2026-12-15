@@ -5,6 +5,7 @@ import { Star, Clock, Bike, ArrowLeft, Plus, Heart, Share2 } from 'lucide-react'
 import { restaurants } from '../data/restaurants';
 import { getRestaurants, getMenu } from '../lib/api';
 import { MenuItem } from '../types';
+import { Seo, absoluteUrl } from '../components/Seo';
 const sf = (n:any) => { const v=Number(n); return isNaN(v)?"0.00":v.toFixed(2); };
 
 interface RestaurantDetailProps {
@@ -38,6 +39,12 @@ export const RestaurantDetail = ({ onAddToCart }: RestaurantDetailProps) => {
   if (!restaurant) {
     return (
       <div className="pt-32 text-center">
+        <Seo
+          title="Restaurant Not Found | Boufet"
+          description="The requested restaurant could not be found on Boufet."
+          path={id ? `/restaurant/${id}` : '/restaurants'}
+          noIndex
+        />
         <h1 className="text-2xl font-bold mb-4">Restaurant not found</h1>
         <button onClick={() => navigate('/')} className="text-primary hover:underline">Go back home</button>
       </div>
@@ -47,9 +54,35 @@ export const RestaurantDetail = ({ onAddToCart }: RestaurantDetailProps) => {
   const allItems = menuItems.length > 0 ? menuItems : (restaurant.menu || []);
   const popularItems = allItems.filter((m: any) => m.popular || m.is_popular);
   const regularItems = allItems.filter((m: any) => !m.popular && !m.is_popular);
+  const canonicalPath = `/restaurant/${restaurant.id || id}`;
+  const canonicalUrl = absoluteUrl(canonicalPath);
+  const cuisine = restaurant.cuisine || restaurant.cuisine_type;
+  const restaurantImage = restaurant.image || restaurant.image_url;
+  const description = restaurant.description || `View the ${restaurant.name} menu and check local delivery availability with Boufet.`;
+  const isStore = /vape|convenience|store|shop/i.test(String(cuisine || ''));
+  const structuredData = {
+    '@context': 'https://schema.org',
+    '@type': isStore ? 'Store' : 'Restaurant',
+    '@id': `${canonicalUrl}#business`,
+    name: restaurant.name,
+    url: canonicalUrl,
+    description,
+    ...(restaurantImage ? { image: absoluteUrl(restaurantImage) } : {}),
+    ...(cuisine && !isStore ? { servesCuisine: cuisine } : {}),
+    ...(restaurant.address ? { address: restaurant.address } : {}),
+    ...(!isStore ? { hasMenu: canonicalUrl } : {}),
+  };
 
   return (
     <main className="pt-24 pb-20">
+      <Seo
+        title={`${restaurant.name} Menu & Delivery | Boufet`}
+        description={description}
+        path={canonicalPath}
+        image={restaurantImage}
+        imageAlt={`${restaurant.name} food and menu`}
+        structuredData={structuredData}
+      />
       {/* Hero Image */}
       <div className="relative h-64 md:h-80 lg:h-96 overflow-hidden">
         <img src={restaurant.image} alt={restaurant.name} className="w-full h-full object-cover" />
@@ -133,7 +166,7 @@ const MenuItemCard = ({ item, restaurant, onAddToCart }: { item: MenuItem; resta
     <div className="flex-1 min-w-0">
       <div className="flex flex-wrap items-center gap-2 mb-1">
         <h3 className="font-semibold text-foreground break-words">{item.name}</h3>
-        {item.popular && <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-xs font-medium">Popular</span>}
+        {item.popular && <span className="px-2 py-0.5 rounded-full bg-primary text-primary-foreground text-xs font-medium">Popular</span>}
       </div>
       <p className="text-sm text-muted-foreground mb-2 break-words">{item.description}</p>
       <p className="font-bold text-primary">${sf(item.price)}</p>
