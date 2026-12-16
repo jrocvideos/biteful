@@ -2612,7 +2612,7 @@ async function ensureMoneyTables() {
     ["Supabase", "hosting", 25, "USD", "Pro plan $25 US/month (J, Dec 16 2026)."],
     ["HostGator", "hosting", 37, "CAD", "$37/month (J, Dec 16 2026) — confirm the currency on the HostGator bill."],
     ["Claude", "software", 30, "CAD", "About $30 CAD/month (J, Dec 16 2026)."],
-    ["Kimi", "software", 0, "USD", "Enter the monthly amount."],
+    ["Kimi", "software", 60, "USD", "$60/month (J, Dec 16 2026); Kimi bills in US dollars — confirm."],
   ]) await pool.query(`INSERT INTO operating_costs (name, category, monthly_amount, currency, notes) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (name) DO NOTHING`, [name, cat, amt, cur, note]);
 }
 const periodRange = (q) => {
