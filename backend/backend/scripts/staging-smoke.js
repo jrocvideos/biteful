@@ -22,15 +22,17 @@ const cust = await register(`cust-${run}@staging.test`, "customer");
 ok("Customer sign-up", !!cust?.token);
 
 const before = await order(cust.token, BC_R, BC_M);
-ok("Order blocked before a BC pay rule is approved (JURISDICTION_REVIEW_REQUIRED)", before.s === 422 && before.b?.code === "JURISDICTION_REVIEW_REQUIRED", `${before.s} ${before.b?.code || before.b?.error}`);
+let firstRun = before.s === 422;
+if (firstRun) ok("Order blocked before a BC pay rule is approved (JURISDICTION_REVIEW_REQUIRED)", before.b?.code === "JURISDICTION_REVIEW_REQUIRED", `${before.s} ${before.b?.code || before.b?.error}`);
+else console.log("SKIP  Pre-approval checks (this staging database already has the BC rule approved from an earlier run)");
 
 const admin = (await call("POST", "/api/auth/login", { email: process.env.STAGING_ADMIN_EMAIL, password: process.env.STAGING_ADMIN_PASSWORD })).b;
 ok("Staging admin sign-in", !!admin?.token && admin.user?.role === "admin");
 const rules = (await call("GET", "/api/admin/pay-rules", null, admin.token)).b;
 const list = Array.isArray(rules) ? rules : rules?.rules || [];
 const bcNow = list.filter((r) => r.region === "BC" && new Date(r.effective_from) <= new Date() && (!r.effective_to || new Date(r.effective_to) > new Date()))[0];
-ok("BC rule version present, not yet approved", !!bcNow && bcNow.status !== "approved", bcNow ? `${bcNow.hourly_minimum}/h ${bcNow.status}` : "missing");
-if (bcNow) {
+ok(firstRun ? "BC rule version present, not yet approved" : "BC rule version present and approved", !!bcNow && (firstRun ? bcNow.status !== "approved" : bcNow.status === "approved"), bcNow ? `${bcNow.hourly_minimum}/h ${bcNow.status}` : "missing");
+if (bcNow && firstRun) {
   const ap = await call("POST", `/api/admin/pay-rules/${bcNow.id}/approve`, { reviewer_name: "STAGING TEST — not a real review", reviewer_role: "test", review_reference: `staging-smoke-${run}` }, admin.token);
   ok("BC rule approved on STAGING (test reviewer)", ap.s === 200, `${ap.s} ${ap.b?.error || ""}`);
   const again = await call("POST", `/api/admin/pay-rules/${bcNow.id}/approve`, { reviewer_name: "x", reviewer_role: "x", review_reference: "x" }, admin.token);
@@ -57,7 +59,16 @@ for (let i = 1; i <= 4; i++) {
 ok("Driver applications saved and given founding numbers in order", drivers.every((d, i) => d.apply.s === 200) && drivers.map((d) => d.me?.founding_number).every((n, i, a) => n && (i === 0 || n === a[i - 1] + 1)), drivers.map((d) => d.me?.founding_number).join(","));
 const cap = drivers[0].me?.active_cap ?? 3;
 const activeFlags = drivers.map((d) => d.me?.active);
-ok(`Only founding drivers within the active cap (${cap}) are active; later ones waitlisted`, drivers.every((d) => d.me?.active === (d.me?.founding_number <= cap)), activeFlags.join(","));
+ok(`Only founding drivers within the active cap (${cap}) are active; later ones waitlisted`, drivers.every((d) => d.me?.active === (!!d.me?.founding_number && d.me.founding_number <= cap)), activeFlags.join(","));
+// On a reused staging database the cap is already full: activate two of this run's drivers through the admin route.
+if (drivers.filter((d) => d.me?.active).length < 2) {
+  for (const d of drivers.slice(0, 2)) {
+    const id = JSON.parse(Buffer.from(d.token.split(".")[1], "base64url").toString()).id;
+    const r = await call("POST", `/api/admin/drivers/${id}/active`, { active: true }, admin.token);
+    d.me = { ...d.me, active: r.b?.active };
+  }
+  ok("Admin can move a driver off the waitlist", drivers.slice(0, 2).every((d) => d.me.active === true));
+}
 
 // Delivery flow: ready → waitlisted driver refused → active driver accepts → delivered → 100% tip
 const oid = o1.b?.order_id;
@@ -92,12 +103,13 @@ const bizz = await call("GET", "/api/biz/prospects", null, admin.token);
 ok("Business Hub pipeline served by the API (43 prospects)", bizz.s === 200 && Array.isArray(bizz.b) && bizz.b.length === 43, `${bizz.s} ${Array.isArray(bizz.b) ? bizz.b.length : bizz.b?.error}`);
 if (Array.isArray(bizz.b) && bizz.b[0]) {
   const target = bizz.b[0];
-  const up = await call("PATCH", `/api/biz/prospects/${target.id}`, { status: "meeting_booked", notes: `smoke ${run}` }, admin.token);
+  const newStatus = target.status === "meeting_booked" ? "contacted" : "meeting_booked";
+  const up = await call("PATCH", `/api/biz/prospects/${target.id}`, { status: newStatus, notes: `smoke ${run}` }, admin.token);
   const act = await call("GET", "/api/biz/activity?limit=5", null, admin.token);
   const hit = Array.isArray(act.b) && act.b.find((x) => x.prospect_id === target.id && x.action === "updated");
-  ok("Business Hub change shows on CTO/CGO activity with who and what", up.s === 200 && !!hit && hit.actor_email === process.env.STAGING_ADMIN_EMAIL && hit.changes?.status?.to === "meeting_booked", hit ? JSON.stringify(hit.changes).slice(0, 120) : `${act.s}`);
+  ok("Business Hub change shows on CTO/CGO activity with who and what", up.s === 200 && !!hit && hit.actor_email === process.env.STAGING_ADMIN_EMAIL && hit.changes?.status?.to === newStatus, hit ? JSON.stringify(hit.changes).slice(0, 120) : `${act.s}`);
   const ov = await call("GET", "/api/biz/overview", null, admin.token);
-  ok("Business Hub overview for CTO/CGO", ov.s === 200 && ov.b?.total === 43 && (ov.b?.by_status?.meeting_booked || 0) >= 1, JSON.stringify(ov.b?.by_status));
+  ok("Business Hub overview for CTO/CGO", ov.s === 200 && ov.b?.total === 43 && (ov.b?.by_status?.[newStatus] || 0) >= 1, JSON.stringify(ov.b?.by_status));
   const custAct = await call("GET", "/api/biz/activity", null, cust.token);
   ok("Activity history is not visible to other accounts", custAct.s === 403);
 }

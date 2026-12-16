@@ -2266,6 +2266,17 @@ app.get("/api/drivers/me/founding", auth, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// Admin: move a driver off the waitlist (or pause them) without touching the database by hand.
+app.post("/api/admin/drivers/:id/active", requireRole("admin"), async (req, res) => {
+  try {
+    const active = req.body?.active === true ? true : req.body?.active === false ? false : null; // null = follow the cap again
+    const r = await pool.query("UPDATE users SET driver_active = $2 WHERE id::text = $1 AND role = 'driver' RETURNING id, email", [String(req.params.id), active]);
+    if (!r.rowCount) return res.status(404).json({ error: "Driver not found." });
+    console.log(`[FOUNDING] ${r.rows[0].email} driver_active=${active} (by ${req.user.email})`);
+    res.json({ ok: true, ...(await driverStatus(req.params.id)) });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 // Driver application from boufet.com/driver/signup (this route was missing: applications were lost).
 app.post("/api/driver/apply", async (req, res) => {
   try {
