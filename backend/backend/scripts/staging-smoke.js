@@ -161,7 +161,7 @@ ok("Each rep only sees their own commission", comB.s === 200 && !(comB.b?.rows |
 const comAll = await call("GET", "/api/biz/commissions", null, admin.token);
 ok("CTO/CGO see everyone's commission", comAll.s === 200 && (comAll.b?.rows || []).some((x) => x.restaurant === `Taqueria ${run}` && x.rep === `Rep A ${run}`));
 // Money trail for CTO/CGO: every dollar from the customer to Boufet's net, including running costs
-const setHG = await call("POST", "/api/admin/operating-costs", { name: "HostGator", category: "hosting", monthly_amount: 12.99, currency: "CAD" }, admin.token);
+const setHG = await call("POST", "/api/admin/operating-costs", { name: "HostGator", category: "hosting", monthly_amount: 33, currency: "CAD" }, admin.token);
 const mt = await call("GET", "/api/admin/money-trail?period=month", null, admin.token);
 const steps = mt.b?.trail || [];
 const val = (name) => steps.find((x) => x.step.startsWith(name))?.amount;
