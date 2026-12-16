@@ -14,6 +14,7 @@ const show = (v: unknown) => (v === null || v === undefined || v === '' ? '—' 
 export function BizActivityPanel({ accent = 'teal' }: { accent?: 'teal' | 'orange' }) {
   const [rows, setRows] = useState<Activity[]>([]);
   const [ov, setOv] = useState<Overview | null>(null);
+  const [com, setCom] = useState<{ rows: { restaurant: string; rep: string; status: string; total_earned: number; flat_bonus_earned: number; commission_earned: number }[]; by_rep: { rep: string; signed: number; earning: number; total_earned: number }[] } | null>(null);
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(true);
   const load = async () => {
@@ -24,6 +25,7 @@ export function BizActivityPanel({ accent = 'teal' }: { accent?: 'teal' | 'orang
       const [a, o] = await Promise.all([fetch(`${API}/api/biz/activity?limit=100`, { headers: h }), fetch(`${API}/api/biz/overview`, { headers: h })]);
       if (!a.ok || !o.ok) throw new Error((await a.json().catch(() => ({}))).error || 'Could not load the Business Hub activity.');
       setRows(await a.json()); setOv(await o.json());
+      const c = await fetch(`${API}/api/biz/commissions`, { headers: h }); if (c.ok) setCom(await c.json());
     } catch (e) { setErr((e as Error).message); } finally { setLoading(false); }
   };
   useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, []);
@@ -52,6 +54,15 @@ export function BizActivityPanel({ accent = 'teal' }: { accent?: 'teal' | 'orang
           ))}
         </div>
       )}
+      {com && com.rows.length > 0 && (
+        <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+          <p className="font-semibold text-sm mb-2">Signing credit and commission owed</p>
+          {com.by_rep.map((r) => <div key={r.rep} className="flex justify-between text-sm py-1"><span>{r.rep}</span><span className="text-gray-400">{r.signed} signed · {r.earning} taking orders · <b className={chip}>${r.total_earned.toFixed(2)}</b></span></div>)}
+          <div className="mt-2 divide-y divide-gray-800">
+            {com.rows.map((r) => <div key={r.restaurant + r.rep} className="flex flex-wrap justify-between text-xs py-1.5 text-gray-400"><span>{r.restaurant} — <span className="text-gray-200">{r.rep}</span></span><span>{r.status} · bonus ${r.flat_bonus_earned.toFixed(2)} · commission ${r.commission_earned.toFixed(2)}</span></div>)}
+          </div>
+        </div>
+      )}
       <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
         <div className="flex justify-between items-center mb-2"><p className="font-semibold text-sm">Every change on the Business Hub</p><button onClick={load} className="text-xs text-gray-400 hover:text-white underline">Refresh</button></div>
         {rows.length === 0 && <p className="text-sm text-gray-500">No activity yet.</p>}
@@ -59,7 +70,7 @@ export function BizActivityPanel({ accent = 'teal' }: { accent?: 'teal' | 'orang
           {rows.map((r) => (
             <div key={r.id} className="py-2 text-sm">
               <div className="flex flex-wrap justify-between gap-2">
-                <span><b>{r.actor_name || r.actor_email}</b> {r.action === 'created' ? 'added' : r.action === 'archived' ? 'removed' : 'updated'} <b>{r.prospect_name}</b></span>
+                <span><b>{r.actor_name || r.actor_email}</b> {({ created: 'added', archived: 'removed', reassigned: 'reassigned', linked: 'linked to the live restaurant' } as Record<string, string>)[r.action] || 'updated'} <b>{r.prospect_name}</b></span>
                 <span className="text-gray-500 text-xs">{new Date(r.created_at).toLocaleString()}</span>
               </div>
               {r.changes && Object.keys(r.changes).length > 0 && (

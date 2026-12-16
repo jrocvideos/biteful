@@ -117,7 +117,7 @@ const tier = await call("GET", "/api/drivers/me/tier", null, drivers[0].token);
 ok("Driver levels: a Founding driver is at least Gold", tier.s === 200 && ["gold", "platinum"].includes(tier.b?.tier), JSON.stringify(tier.b));
 // Team pages + password reset
 const bizz = await call("GET", "/api/biz/prospects", null, admin.token);
-ok("Business Hub pipeline served by the API (43 prospects)", bizz.s === 200 && Array.isArray(bizz.b) && bizz.b.length === 43, `${bizz.s} ${Array.isArray(bizz.b) ? bizz.b.length : bizz.b?.error}`);
+ok("Business Hub pipeline served by the API (43 prospects)", bizz.s === 200 && Array.isArray(bizz.b) && bizz.b.length >= 43, `${bizz.s} ${Array.isArray(bizz.b) ? bizz.b.length : bizz.b?.error}`);
 if (Array.isArray(bizz.b) && bizz.b[0]) {
   const target = bizz.b[0];
   const newStatus = target.status === "meeting_booked" ? "contacted" : "meeting_booked";
@@ -126,10 +126,34 @@ if (Array.isArray(bizz.b) && bizz.b[0]) {
   const hit = Array.isArray(act.b) && act.b.find((x) => x.prospect_id === target.id && x.action === "updated");
   ok("Business Hub change shows on CTO/CGO activity with who and what", up.s === 200 && !!hit && hit.actor_email === process.env.STAGING_ADMIN_EMAIL && hit.changes?.status?.to === newStatus, hit ? JSON.stringify(hit.changes).slice(0, 120) : `${act.s}`);
   const ov = await call("GET", "/api/biz/overview", null, admin.token);
-  ok("Business Hub overview for CTO/CGO", ov.s === 200 && ov.b?.total === 43 && (ov.b?.by_status?.[newStatus] || 0) >= 1, JSON.stringify(ov.b?.by_status));
+  ok("Business Hub overview for CTO/CGO", ov.s === 200 && ov.b?.total >= 43 && (ov.b?.by_status?.[newStatus] || 0) >= 1, JSON.stringify(ov.b?.by_status));
   const custAct = await call("GET", "/api/biz/activity", null, cust.token);
   ok("Activity history is not visible to other accounts", custAct.s === 403);
 }
+// Splitting the sales work: two reps, one by cuisine (Mexican), one by area (Burnaby); credit goes to whoever signs
+const repA = await register(`repa-${run}@staging.test`, "customer"), repB = await register(`repb-${run}@staging.test`, "customer");
+const sa = await call("POST", "/api/admin/sales-reps", { email: `repa-${run}@staging.test`, display_name: `Rep A ${run}`, cuisines: "mexican, latin" }, admin.token);
+const sb = await call("POST", "/api/admin/sales-reps", { email: `repb-${run}@staging.test`, display_name: `Rep B ${run}`, areas: "burnaby" }, admin.token);
+ok("Admin sets up two sales reps (cuisine-based and area-based)", sa.s === 200 && sb.s === 200, `${sa.s} ${sb.s} assigned ${sa.b?.assigned_now}+${sb.b?.assigned_now}`);
+const tokA = (await call("POST", "/api/auth/login", { email: `repa-${run}@staging.test`, password: "Staging-Test-123" })).b?.token;
+const tokB = (await call("POST", "/api/auth/login", { email: `repb-${run}@staging.test`, password: "Staging-Test-123" })).b?.token;
+const mine = await call("POST", "/api/biz/prospects", { name: `Taqueria ${run}`, cuisine: "Mexican", address: "Main St, Vancouver", status: "contacted" }, tokA);
+ok("A rep's new restaurant is theirs", mine.s === 201 && mine.b?.assignedTo === `Rep A ${run}`, `${mine.s} ${mine.b?.assignedTo || mine.b?.error}`);
+const dupe = await call("POST", "/api/biz/prospects", { name: `Taqueria ${run}`, cuisine: "Mexican" }, tokB);
+ok("Another rep can't add the same restaurant again", dupe.s === 409, `${dupe.s} ${dupe.b?.error}`);
+const steal = await call("PATCH", `/api/biz/prospects/${mine.b?.id}`, { status: "signed" }, tokB);
+ok("Another rep can't change or sign someone else's restaurant", steal.s === 403, `${steal.s} ${steal.b?.error}`);
+const sign = await call("PATCH", `/api/biz/prospects/${mine.b?.id}`, { status: "signed" }, tokA);
+ok("Signing credit goes to the rep who owns it", sign.s === 200 && sign.b?.signedBy === `Rep A ${run}`, `${sign.s} ${sign.b?.signedBy}`);
+const link = await call("POST", `/api/admin/biz/prospects/${mine.b?.id}/link-restaurant`, { restaurant_id: BC_R }, admin.token);
+const comA = await call("GET", "/api/biz/commissions", null, tokA);
+const rowA = comA.b?.rows?.find((x) => x.restaurant === `Taqueria ${run}`);
+if (link.s === 200) ok("Commission: $150 bonus after the first delivered order, plus 10% of Boufet's commission", rowA?.status === "earning" && rowA.flat_bonus_earned === 150 && rowA.commission_earned > 0, JSON.stringify(rowA));
+else ok("A live restaurant can only be credited to one signing (no double commission)", link.s === 409, `${link.s} ${link.b?.error}`);
+const comB = await call("GET", "/api/biz/commissions", null, tokB);
+ok("Each rep only sees their own commission", comB.s === 200 && !(comB.b?.rows || []).some((x) => x.restaurant === `Taqueria ${run}`));
+const comAll = await call("GET", "/api/biz/commissions", null, admin.token);
+ok("CTO/CGO see everyone's commission", comAll.s === 200 && (comAll.b?.rows || []).some((x) => x.restaurant === `Taqueria ${run}` && x.rep === `Rep A ${run}`));
 const denied = await call("GET", "/api/biz/prospects", null, cust.token);
 ok("Customers can't open the Business Hub", denied.s === 403);
 const fp = await call("POST", "/api/auth/forgot-password", { email: drivers[0].email });

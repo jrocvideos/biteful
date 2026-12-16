@@ -1411,6 +1411,8 @@ const bizRow = (r) => ({
   avgMonthlyOrders: r.est_monthly_orders || 0,
   dateAdded: r.created_at ? new Date(r.created_at).toISOString().slice(0, 10) : "",
   updatedBy: r.updated_by_name || "", updatedAt: r.updated_at,
+  assignedTo: r.owner_name_rep || "", assignedToId: r.owner_rep_id || "", signedBy: r.signed_by_name || "", signedAt: r.signed_at || null,
+  restaurantLinked: !!r.restaurant_id,
 });
 const cleanBiz = (body) => {
   const out = {};
@@ -1433,6 +1435,14 @@ const ensureBizTables = async () => {
       status TEXT NOT NULL DEFAULT 'contacted', follow_up_date DATE, notes TEXT, est_monthly_orders INTEGER DEFAULT 0,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_by TEXT, archived BOOLEAN NOT NULL DEFAULT FALSE)`);
+    // Splitting the sales work: each rep has cuisines and/or areas. A restaurant belongs to one rep at a time,
+    // and whoever owns it when it's signed gets the credit (locked; only an admin can reassign, and that's logged).
+    for (const c of ["owner_rep_id TEXT", "signed_by TEXT", "signed_at TIMESTAMPTZ", "restaurant_id TEXT"])
+      await pool.query(`ALTER TABLE biz_prospects ADD COLUMN IF NOT EXISTS ${c}`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS sales_reps (
+      user_id TEXT PRIMARY KEY, display_name TEXT, cuisines TEXT[] NOT NULL DEFAULT '{}', areas TEXT[] NOT NULL DEFAULT '{}',
+      flat_bonus NUMERIC(10,2) NOT NULL DEFAULT 150, commission_pct NUMERIC(5,2) NOT NULL DEFAULT 10, commission_months INTEGER NOT NULL DEFAULT 12,
+      active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
     // Every change on the Business Hub is recorded here and shown on the CTO and CGO pages. Insert-only.
     await pool.query(`CREATE TABLE IF NOT EXISTS biz_activity (
       id BIGSERIAL PRIMARY KEY, prospect_id TEXT NOT NULL, prospect_name TEXT, action TEXT NOT NULL,
@@ -1462,8 +1472,11 @@ const ensureBizTables = async () => {
   } catch (err) { console.error("[BIZ] setup failed:", err.message); }
 };
 
-const bizSelect = `SELECT p.*, NULLIF(TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')), '') AS updated_by_name
-                   FROM biz_prospects p LEFT JOIN users u ON u.id::text = p.updated_by`;
+const bizSelect = `SELECT p.*, NULLIF(TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')), '') AS updated_by_name,
+                     COALESCE(ro.display_name, ou.email) AS owner_name_rep, COALESCE(rs.display_name, su.email) AS signed_by_name
+                   FROM biz_prospects p LEFT JOIN users u ON u.id::text = p.updated_by
+                   LEFT JOIN sales_reps ro ON ro.user_id = p.owner_rep_id LEFT JOIN users ou ON ou.id::text = p.owner_rep_id
+                   LEFT JOIN sales_reps rs ON rs.user_id = p.signed_by LEFT JOIN users su ON su.id::text = p.signed_by`;
 
 const logBiz = (user, prospect, action, changes = null) => pool.query(
   `INSERT INTO biz_activity (prospect_id, prospect_name, action, changes, actor_id, actor_name, actor_email) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
@@ -1479,6 +1492,22 @@ const bizDiff = (before, after, cols) => {
   }
   return out;
 };
+
+// Which rep should a restaurant go to? Cuisine match first (e.g. "mexican"), then area (address contains it).
+const pickRep = (reps, p) => {
+  const cuisine = String(p.cuisine || "").toLowerCase(), addr = String(p.address || "").toLowerCase();
+  return reps.find((r) => r.active && r.cuisines.some((c) => c && cuisine.includes(c.toLowerCase())))
+      || reps.find((r) => r.active && r.areas.some((a) => a && addr.includes(a.toLowerCase()))) || null;
+};
+const assignUnowned = async () => {
+  const reps = (await pool.query("SELECT * FROM sales_reps WHERE active")).rows;
+  if (!reps.length) return 0;
+  const open = (await pool.query("SELECT id, cuisine, address FROM biz_prospects WHERE owner_rep_id IS NULL AND NOT archived AND status <> 'signed'")).rows;
+  let n = 0;
+  for (const p of open) { const r = pickRep(reps, p); if (r) { await pool.query("UPDATE biz_prospects SET owner_rep_id = $2 WHERE id = $1 AND owner_rep_id IS NULL", [p.id, r.user_id]); n++; } }
+  return n;
+};
+const canEditProspect = (user, p) => user.role === "admin" || !p.owner_rep_id || p.owner_rep_id === String(user.id);
 
 // Who is signed in on a staff page (/cto, /cgo, /biz). The page decides what to show; data routes check again.
 app.get("/api/staff/me", requireRole("cgo", "bizdev"), (req, res) => {
@@ -1507,6 +1536,91 @@ app.get("/api/biz/overview", requireRole("cgo"), async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// Admin: set up a sales rep (their account gets Business Hub access), with their cuisines/areas and commission deal.
+app.get("/api/admin/sales-reps", requireRole("admin"), async (req, res) => {
+  try {
+    const r = await pool.query(`SELECT s.*, u.email FROM sales_reps s LEFT JOIN users u ON u.id::text = s.user_id ORDER BY s.created_at`);
+    res.json(r.rows);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+app.post("/api/admin/sales-reps", requireRole("admin"), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const email = String(b.email || "").trim().toLowerCase();
+    const u = (await pool.query("SELECT id, role, first_name, last_name FROM users WHERE LOWER(email) = $1", [email])).rows[0];
+    if (!u) return res.status(404).json({ error: "No Boufet account with that email. Ask them to sign up first." });
+    const list = (v) => (Array.isArray(v) ? v : String(v || "").split(",")).map((x) => String(x).trim().toLowerCase()).filter(Boolean).slice(0, 30);
+    const num = (v, d, max) => (Number.isFinite(Number(v)) ? Math.min(max, Math.max(0, Number(v))) : d);
+    await pool.query(`INSERT INTO sales_reps (user_id, display_name, cuisines, areas, flat_bonus, commission_pct, commission_months, active)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+        ON CONFLICT (user_id) DO UPDATE SET display_name = $2, cuisines = $3, areas = $4, flat_bonus = $5, commission_pct = $6, commission_months = $7, active = $8`,
+      [String(u.id), String(b.display_name || [u.first_name, u.last_name].filter(Boolean).join(" ") || email).slice(0, 80), list(b.cuisines), list(b.areas),
+       num(b.flat_bonus, 150, 5000), num(b.commission_pct, 10, 50), Math.round(num(b.commission_months, 12, 60)), b.active !== false]);
+    if (b.active !== false && u.role === "customer") await pool.query("UPDATE users SET role = 'bizdev' WHERE id = $1", [u.id]);
+    if (b.active === false && u.role === "bizdev") await pool.query("UPDATE users SET role = 'customer' WHERE id = $1", [u.id]);
+    const assigned = await assignUnowned();
+    res.json({ ok: true, assigned_now: assigned });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+// Admin: hand a restaurant to another rep, or change who gets the signing credit (always logged).
+app.post("/api/admin/biz/prospects/:id/assign", requireRole("admin"), async (req, res) => {
+  try {
+    const before = (await pool.query(`${bizSelect} WHERE p.id = $1`, [req.params.id])).rows[0];
+    if (!before) return res.status(404).json({ error: "Not found." });
+    const owner = req.body?.owner_rep_id === null ? null : String(req.body?.owner_rep_id || before.owner_rep_id || "") || null;
+    const credit = req.body?.signed_by === undefined ? before.signed_by : (req.body.signed_by ? String(req.body.signed_by) : null);
+    const reason = String(req.body?.reason || "").trim();
+    if (credit !== before.signed_by && reason.length < 5) return res.status(400).json({ error: "Give a reason for changing the signing credit." });
+    await pool.query("UPDATE biz_prospects SET owner_rep_id = $2, signed_by = $3, updated_at = NOW(), updated_by = $4 WHERE id = $1", [req.params.id, owner, credit, String(req.user.id)]);
+    const after = (await pool.query(`${bizSelect} WHERE p.id = $1`, [req.params.id])).rows[0];
+    await logBiz(req.user, after, "reassigned", { owner: { from: before.owner_name_rep || null, to: after.owner_name_rep || null },
+      ...(credit !== before.signed_by ? { signing_credit: { from: before.signed_by_name || null, to: after.signed_by_name || null }, reason: { from: null, to: reason } } : {}) });
+    res.json(bizRow(after));
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+// Admin: once a signed restaurant is live on Boufet, link it so its real orders count toward the rep's commission.
+app.post("/api/admin/biz/prospects/:id/link-restaurant", requireRole("admin"), async (req, res) => {
+  try {
+    const rid = String(req.body?.restaurant_id || "");
+    if (!(await pool.query("SELECT 1 FROM restaurants WHERE id::text = $1", [rid])).rowCount) return res.status(404).json({ error: "Restaurant not found." });
+    const taken = (await pool.query("SELECT name FROM biz_prospects WHERE restaurant_id = $1 AND id <> $2 AND NOT archived", [rid, req.params.id])).rows[0];
+    if (taken) return res.status(409).json({ error: `That restaurant is already credited to "${taken.name}". One signing per restaurant.` });
+    const r = await pool.query("UPDATE biz_prospects SET restaurant_id = $2 WHERE id = $1 RETURNING id, name", [req.params.id, rid]);
+    if (!r.rowCount) return res.status(404).json({ error: "Not found." });
+    await logBiz(req.user, r.rows[0], "linked", { restaurant_id: { from: null, to: rid } });
+    res.json({ ok: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+// Commission statement. Flat bonus is earned when the signed restaurant completes its first delivered order;
+// commission = rep's % of Boufet's commission on that restaurant's delivered orders for N months from that first order.
+// Reps see their own; CTO/CGO see everyone.
+app.get("/api/biz/commissions", requireRole("bizdev"), async (req, res) => {
+  try {
+    const everyone = ["admin", "cgo"].includes(req.user.role);
+    const r = await pool.query(`
+      SELECT p.id, p.name, p.signed_at, p.restaurant_id, s.user_id AS rep_id, COALESCE(s.display_name, u.email) AS rep,
+             COALESCE(s.flat_bonus, 150) AS flat_bonus, COALESCE(s.commission_pct, 10) AS commission_pct, COALESCE(s.commission_months, 12) AS commission_months,
+             f.first_order_at,
+             COALESCE((SELECT SUM(o.commission_amount) FROM orders o WHERE o.restaurant_id::text = p.restaurant_id AND o.status = 'delivered'
+                       AND o.delivered_at < f.first_order_at + make_interval(months => COALESCE(s.commission_months, 12))), 0) AS boufet_commission
+      FROM biz_prospects p
+      LEFT JOIN sales_reps s ON s.user_id = p.signed_by LEFT JOIN users u ON u.id::text = p.signed_by
+      LEFT JOIN LATERAL (SELECT MIN(o.delivered_at) AS first_order_at FROM orders o WHERE o.restaurant_id::text = p.restaurant_id AND o.status = 'delivered') f ON TRUE
+      WHERE p.signed_by IS NOT NULL AND NOT p.archived ${everyone ? "" : "AND p.signed_by = $1"}
+      ORDER BY p.signed_at DESC`, everyone ? [] : [String(req.user.id)]);
+    const rows = r.rows.map((x) => {
+      const bonus = x.first_order_at ? Number(x.flat_bonus) : 0;
+      const commission = round2(Number(x.boufet_commission) * Number(x.commission_pct) / 100);
+      return { restaurant: x.name, rep: x.rep, rep_id: x.rep_id, signed_at: x.signed_at, linked: !!x.restaurant_id, first_order_at: x.first_order_at,
+        flat_bonus_earned: bonus, commission_earned: commission, total_earned: round2(bonus + commission),
+        status: !x.restaurant_id ? "waiting: link to the live restaurant" : !x.first_order_at ? "waiting: first delivered order" : "earning" };
+    });
+    const byRep = {};
+    for (const x of rows) { const k = x.rep || "?"; byRep[k] = byRep[k] || { rep: k, signed: 0, earning: 0, total_earned: 0 }; byRep[k].signed++; if (x.status === "earning") byRep[k].earning++; byRep[k].total_earned = round2(byRep[k].total_earned + x.total_earned); }
+    res.json({ rows, by_rep: Object.values(byRep), note: "Amounts owed; payouts are made outside the app." });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 app.get("/api/biz/me", requireRole("bizdev"), (req, res) => {
   const u = req.user;
   res.json({ id: u.id, email: u.email, role: u.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || u.email });
@@ -1515,7 +1629,7 @@ app.get("/api/biz/me", requireRole("bizdev"), (req, res) => {
 app.get("/api/biz/prospects", requireRole("bizdev"), async (req, res) => {
   try {
     const r = await pool.query(`${bizSelect} WHERE NOT p.archived ORDER BY p.updated_at DESC`);
-    res.json(r.rows.map(bizRow));
+    res.json(r.rows.map((x) => ({ ...bizRow(x), mine: x.owner_rep_id === String(req.user.id), canEdit: canEditProspect(req.user, x) })));
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -1525,9 +1639,11 @@ app.post("/api/biz/prospects", requireRole("bizdev"), async (req, res) => {
     if (!f.name || !f.name.trim()) return res.status(400).json({ error: "Restaurant name is required." });
     const id = uuidv4();
     const cols = Object.keys(f);
+    const dup = (await pool.query(`${bizSelect} WHERE LOWER(p.name) = LOWER($1) AND NOT p.archived LIMIT 1`, [f.name.trim()])).rows[0];
+    if (dup) return res.status(409).json({ error: `${dup.name} is already in the pipeline${dup.owner_name_rep ? ` (${dup.owner_name_rep}'s)` : ""}.` });
     await pool.query(
-      `INSERT INTO biz_prospects (id, ${cols.join(", ")}, updated_by) VALUES ($1, ${cols.map((_, i) => `$${i + 2}`).join(", ")}, $${cols.length + 2})`,
-      [id, ...cols.map((c) => f[c]), String(req.user.id)]);
+      `INSERT INTO biz_prospects (id, ${cols.join(", ")}, updated_by, owner_rep_id) VALUES ($1, ${cols.map((_, i) => `$${i + 2}`).join(", ")}, $${cols.length + 2}, $${cols.length + 3})`,
+      [id, ...cols.map((c) => f[c]), String(req.user.id), req.user.role === "admin" ? null : String(req.user.id)]);
     const r = await pool.query(`${bizSelect} WHERE p.id = $1`, [id]);
     await logBiz(req.user, r.rows[0], "created", Object.fromEntries(cols.map((c) => [c, { from: null, to: f[c] }])));
     res.status(201).json(bizRow(r.rows[0]));
@@ -1539,7 +1655,11 @@ app.patch("/api/biz/prospects/:id", requireRole("bizdev"), async (req, res) => {
     const f = cleanBiz(req.body || {});
     const cols = Object.keys(f);
     if (!cols.length) return res.status(400).json({ error: "Nothing to update." });
-    const before = (await pool.query("SELECT * FROM biz_prospects WHERE id = $1", [req.params.id])).rows[0];
+    const before = (await pool.query(`${bizSelect} WHERE p.id = $1`, [req.params.id])).rows[0];
+    if (!before) return res.status(404).json({ error: "Not found." });
+    if (!canEditProspect(req.user, before)) return res.status(403).json({ error: `${before.name} is ${before.owner_name_rep}'s restaurant. Ask them or an admin to hand it over.` });
+    if (!before.owner_rep_id && req.user.role !== "admin") await pool.query("UPDATE biz_prospects SET owner_rep_id = $2 WHERE id = $1 AND owner_rep_id IS NULL", [req.params.id, String(req.user.id)]);
+    if (f.status === "signed" && !before.signed_by) { f.signed_by = before.owner_rep_id || String(req.user.id); f.signed_at = new Date().toISOString(); cols.push("signed_by", "signed_at"); }
     const r0 = await pool.query(
       `UPDATE biz_prospects SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(", ")}, updated_at = NOW(), updated_by = $${cols.length + 2}
        WHERE id = $1 AND NOT archived`,
@@ -1555,6 +1675,9 @@ app.patch("/api/biz/prospects/:id", requireRole("bizdev"), async (req, res) => {
 // Remove = archive (kept for the record; only Jose can restore it in the database).
 app.delete("/api/biz/prospects/:id", requireRole("bizdev"), async (req, res) => {
   try {
+    const cur = (await pool.query(`${bizSelect} WHERE p.id = $1`, [req.params.id])).rows[0];
+    if (cur && !canEditProspect(req.user, cur)) return res.status(403).json({ error: `${cur.name} is ${cur.owner_name_rep}'s restaurant.` });
+    if (cur && cur.signed_by && req.user.role !== "admin") return res.status(403).json({ error: "Signed restaurants can only be removed by an admin." });
     const r = await pool.query("UPDATE biz_prospects SET archived = TRUE, updated_at = NOW(), updated_by = $2 WHERE id = $1 AND NOT archived RETURNING id, name", [req.params.id, String(req.user.id)]);
     if (!r.rowCount) return res.status(404).json({ error: "Not found." });
     await logBiz(req.user, r.rows[0], "archived");

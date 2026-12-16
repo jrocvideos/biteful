@@ -12,7 +12,7 @@ const API = 'https://api.boufet.com';
 const TOKEN_KEY = 'boufet_staff_token';
 
 type PipelineStatus = 'contacted' | 'meeting_booked' | 'signed' | 'declined';
-interface Restaurant { id: string; name: string; ownerName: string; phone: string; email: string; address: string; cuisine: string; status: PipelineStatus; followUpDate: string; notes: string; avgMonthlyOrders: number; dateAdded: string; updatedBy?: string; updatedAt?: string; }
+interface Restaurant { id: string; name: string; ownerName: string; phone: string; email: string; address: string; cuisine: string; status: PipelineStatus; followUpDate: string; notes: string; avgMonthlyOrders: number; dateAdded: string; updatedBy?: string; updatedAt?: string; assignedTo?: string; signedBy?: string; mine?: boolean; canEdit?: boolean; }
 type Me = { id: string; email: string; role: string; name: string };
 
 const SC = { contacted: { label: 'Contacted', color: 'bg-blue-500/10 text-blue-400 border-blue-500/30', dot: 'bg-blue-400' }, meeting_booked: { label: 'Meeting Booked', color: 'bg-yellow-500/10 text-yellow-400 border-yellow-500/30', dot: 'bg-yellow-400' }, signed: { label: 'Signed', color: 'bg-teal-500/10 text-teal-400 border-teal-500/30', dot: 'bg-teal-400' }, declined: { label: 'Declined', color: 'bg-red-500/10 text-red-400 border-red-500/30', dot: 'bg-red-400' } };
@@ -106,7 +106,8 @@ const ProspectSheet = ({ initial, onClose, onSave, onArchive }: { initial: Parti
         </div>
         <div className="flex gap-3 mt-5">
           <button onClick={onClose} className="flex-1 py-3.5 rounded-xl bg-gray-800 text-gray-300 font-medium">Cancel</button>
-          <button onClick={save} disabled={busy} className="flex-1 py-3.5 rounded-xl bg-teal-600 text-white font-bold flex items-center justify-center gap-2 disabled:opacity-60"><Save className="w-4 h-4" />{busy ? 'Saving…' : isNew ? 'Add' : 'Save'}</button>
+          {initial.canEdit === false && <p className="text-xs text-yellow-400 w-full">This is {initial.assignedTo}'s restaurant — view only.</p>}
+          <button onClick={save} disabled={busy || initial.canEdit === false} className="flex-1 py-3.5 rounded-xl bg-teal-600 text-white font-bold flex items-center justify-center gap-2 disabled:opacity-60"><Save className="w-4 h-4" />{busy ? 'Saving…' : isNew ? 'Add' : 'Save'}</button>
         </div>
         {onArchive && <button onClick={async () => { if (!window.confirm(`Remove ${initial.name} from the pipeline?`)) return; setBusy(true); try { await onArchive(); onClose(); } catch (e: any) { setErr(e.message); setBusy(false); } }}
           className="w-full mt-3 py-3 rounded-xl text-red-400 text-sm flex items-center justify-center gap-2"><Archive className="w-4 h-4" />Remove from pipeline</button>}
@@ -142,12 +143,17 @@ export const YolandaDashboard = () => {
     setToken(''); setMe(null); setRests([]); setNotice(msg);
   }, []);
 
+  const [earn, setEarn] = useState<{ total: number; signed: number; earning: number } | null>(null);
   const load = useCallback(async (tok = token) => {
     if (!tok) return;
     setLoading(true); setLoadErr('');
     try {
       const [m, list] = await Promise.all([api('/api/biz/me', tok), api('/api/biz/prospects', tok)]);
       setMe(m); setRests(list);
+      api('/api/biz/commissions', tok).then((c: any) => {
+        const rows = c.rows || [];
+        setEarn({ total: rows.reduce((a: number, x: any) => a + Number(x.total_earned || 0), 0), signed: rows.length, earning: rows.filter((x: any) => x.status === 'earning').length });
+      }).catch(() => {});
     } catch (e: any) {
       if (e.status === 401) signOut('Please sign in again.');
       else if (e.status === 403) signOut("This account doesn't have Business Hub access. Ask Jose.");
@@ -248,6 +254,12 @@ export const YolandaDashboard = () => {
             <div className="flex justify-between items-end mb-3"><div><h3 className="font-bold">Launch goal</h3><p className="text-gray-400 text-sm">Sign 10 restaurants</p></div><p className="text-2xl font-bold text-teal-400">{signed.length}/10</p></div>
             <div className="w-full bg-gray-800 rounded-full h-3"><div className="bg-gradient-to-r from-teal-500 to-emerald-400 h-3 rounded-full" style={{ width: `${Math.min(100, (signed.length / 10) * 100)}%` }} /></div>
           </div>
+          {earn && (
+            <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
+              <div className="flex justify-between items-end"><div><h3 className="font-bold">My commission</h3><p className="text-gray-400 text-sm">{earn.signed} signed by you · {earn.earning} taking orders</p></div><p className="text-2xl font-bold text-emerald-400">${earn.total.toFixed(2)}</p></div>
+              <p className="text-xs text-gray-500 mt-2">Bonus is earned when a restaurant you signed completes its first delivery; then you earn a share of Boufet's commission on its orders.</p>
+            </div>
+          )}
           {(overdue.length > 0 || dueToday.length > 0) && <div className="bg-gray-900 border border-gray-800 rounded-2xl p-4">
             <h3 className="font-bold mb-3 flex items-center gap-2"><AlertCircle className="w-4 h-4 text-red-400" />Due now</h3>
             <div className="space-y-2">{[...dueToday, ...overdue].slice(0, 6).map(r => <FollowRow key={r.id} r={r} tone={r.followUpDate < today ? 'bg-red-500/15 text-red-300' : 'bg-yellow-500/15 text-yellow-300'} />)}</div>
@@ -271,7 +283,8 @@ export const YolandaDashboard = () => {
             <div key={r.id} className="bg-gray-900 border border-gray-800 rounded-2xl p-4">
               <button onClick={() => setSheet(r)} className="w-full text-left">
                 <div className="flex justify-between items-start gap-3">
-                  <div className="min-w-0"><h3 className="font-bold leading-snug">{r.name}</h3><p className="text-sm text-gray-400 truncate">{[r.ownerName, r.cuisine].filter(Boolean).join(' · ')}</p></div>
+                  <div className="min-w-0"><h3 className="font-bold leading-snug">{r.name}</h3><p className="text-sm text-gray-400 truncate">{[r.ownerName, r.cuisine].filter(Boolean).join(' · ')}</p>
+                    <p className={`text-xs mt-0.5 ${r.mine ? 'text-teal-400' : r.assignedTo ? 'text-gray-500' : 'text-yellow-500'}`}>{r.mine ? 'Yours' : r.assignedTo ? `${r.assignedTo}'s` : 'Open — edit it to claim it'}{r.signedBy ? ` · signed by ${r.signedBy}` : ''}</p></div>
                   <span className={`text-xs px-2 py-1 rounded-full border flex-shrink-0 ${SC[r.status].color}`}>{SC[r.status].label}</span>
                 </div>
                 {r.address && <p className="text-xs text-gray-500 flex items-center gap-1 mt-1.5"><MapPin className="w-3 h-3 flex-shrink-0" /><span className="truncate">{r.address}</span></p>}
