@@ -88,7 +88,8 @@ export async function settleDriverOrder(pool, {
         basePayCents: cents(order.driver_base_pay),
         peakBonusCents: cents(order.driver_peak_bonus),
         incentiveBonusCents: cents(order.driver_incentive_bonus),
-        tipCents: cents(order.tip),
+        // A cancelled order is refunded to the customer, so no tip is collected and none is paid out.
+        tipCents: cancelled ? 0 : cents(order.tip),
       },
       perTripPolicyTopUp,
     });

@@ -1,0 +1,99 @@
+// STAGING ONLY. End-to-end smoke test over HTTP against a staging API.
+// Usage: BASE_URL=https://<staging-api> STAGING_ADMIN_EMAIL=... STAGING_ADMIN_PASSWORD=... node scripts/staging-smoke.js
+// Refuses to run against the live API.
+const BASE = String(process.env.BASE_URL || "").replace(/\/+$/, "");
+if (!BASE || /api\.boufet\.com/i.test(BASE)) { console.error("[SMOKE] REFUSED: set BASE_URL to the STAGING API (never api.boufet.com)."); process.exit(1); }
+const BC_R = "11111111-1111-4111-8111-111111111111", BC_M = "22222222-2222-4222-8222-222222222222";
+const AB_R = "33333333-3333-4333-8333-333333333333", AB_M = "44444444-4444-4444-8444-444444444444";
+const run = Date.now().toString(36);
+let pass = 0, fail = 0;
+const ok = (name, cond, detail = "") => { console.log(`${cond ? "PASS" : "FAIL"}  ${name}${detail ? "  — " + detail : ""}`); cond ? pass++ : fail++; };
+const call = async (method, path, body, token) => {
+  const r = await fetch(BASE + path, { method, headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  let j = null; try { j = await r.json(); } catch {}
+  return { s: r.status, b: j };
+};
+const register = async (email, role) => (await call("POST", "/api/auth/register", { email, password: "Staging-Test-123", first_name: "Test", last_name: role, role })).b;
+const order = (token, rid, mid, tip = 3) => call("POST", "/api/orders", { restaurant_id: rid, items: [{ menu_item_id: mid, quantity: 1 }], tip, customer_address: "100 Test St, Vancouver BC", delivery_type: "asap" }, token);
+
+const h = await call("GET", "/health");
+ok("API is up", h.s === 200, JSON.stringify(h.b)?.slice(0, 120));
+const cust = await register(`cust-${run}@staging.test`, "customer");
+ok("Customer sign-up", !!cust?.token);
+
+const before = await order(cust.token, BC_R, BC_M);
+ok("Order blocked before a BC pay rule is approved (JURISDICTION_REVIEW_REQUIRED)", before.s === 422 && before.b?.code === "JURISDICTION_REVIEW_REQUIRED", `${before.s} ${before.b?.code || before.b?.error}`);
+
+const admin = (await call("POST", "/api/auth/login", { email: process.env.STAGING_ADMIN_EMAIL, password: process.env.STAGING_ADMIN_PASSWORD })).b;
+ok("Staging admin sign-in", !!admin?.token && admin.user?.role === "admin");
+const rules = (await call("GET", "/api/admin/pay-rules", null, admin.token)).b;
+const list = Array.isArray(rules) ? rules : rules?.rules || [];
+const bcNow = list.filter((r) => r.region === "BC" && new Date(r.effective_from) <= new Date() && (!r.effective_to || new Date(r.effective_to) > new Date()))[0];
+ok("BC rule version present, not yet approved", !!bcNow && bcNow.status !== "approved", bcNow ? `${bcNow.hourly_minimum}/h ${bcNow.status}` : "missing");
+if (bcNow) {
+  const ap = await call("POST", `/api/admin/pay-rules/${bcNow.id}/approve`, { reviewer_name: "STAGING TEST — not a real review", reviewer_role: "test", review_reference: `staging-smoke-${run}` }, admin.token);
+  ok("BC rule approved on STAGING (test reviewer)", ap.s === 200, `${ap.s} ${ap.b?.error || ""}`);
+  const again = await call("POST", `/api/admin/pay-rules/${bcNow.id}/approve`, { reviewer_name: "x", reviewer_role: "x", review_reference: "x" }, admin.token);
+  ok("Approved rule version is locked (re-approve refused)", again.s === 409);
+}
+const o1 = await order(cust.token, BC_R, BC_M, 3);
+ok("BC order accepted after approval", o1.s === 200 && !!o1.b?.order_id, `${o1.s} ${o1.b?.error || ""}`);
+const lines = JSON.stringify(o1.b?.lines || []);
+ok("Customer pricing unchanged (BC $8.29 delivery fee, 5% GST)", /8\.29/.test(lines) && /GST/i.test(lines), lines.slice(0, 200));
+const ab = await order(cust.token, AB_R, AB_M);
+ok("Alberta order blocked (no approved rule; never falls back to BC)", ab.s === 422 && ab.b?.code === "JURISDICTION_REVIEW_REQUIRED", `${ab.s} ${ab.b?.code || ab.b?.error}`);
+
+// Founding 17 + small active pool
+const spots0 = (await call("GET", "/api/drivers/founding/spots")).b;
+ok("Founding spots endpoint", spots0?.total === 17, JSON.stringify(spots0));
+const drivers = [];
+for (let i = 1; i <= 4; i++) {
+  const email = `driver${i}-${run}@staging.test`;
+  const ap = await call("POST", "/api/driver/apply", { firstName: `Driver${i}`, lastName: "Test", email, phone: "6045550000", vehicle: "car", city: "Vancouver", license: "1234567" });
+  const acct = await register(email, "driver");
+  const me = (await call("GET", "/api/drivers/me/founding", null, acct?.token)).b;
+  drivers.push({ email, token: acct?.token, apply: ap, me });
+}
+ok("Driver applications saved and given founding numbers in order", drivers.every((d, i) => d.apply.s === 200) && drivers.map((d) => d.me?.founding_number).every((n, i, a) => n && (i === 0 || n === a[i - 1] + 1)), drivers.map((d) => d.me?.founding_number).join(","));
+const cap = drivers[0].me?.active_cap ?? 3;
+const activeFlags = drivers.map((d) => d.me?.active);
+ok(`Only founding drivers within the active cap (${cap}) are active; later ones waitlisted`, drivers.every((d) => d.me?.active === (d.me?.founding_number <= cap)), activeFlags.join(","));
+
+// Delivery flow: ready → waitlisted driver refused → active driver accepts → delivered → 100% tip
+const oid = o1.b?.order_id;
+if (oid) {
+  const rdy = await call("POST", `/api/orders/${oid}/ready-for-pickup`, {}, admin.token);
+  ok("Kitchen marks order ready (no live driver offers outside production)", rdy.s === 200, `${rdy.s} ${JSON.stringify(rdy.b)?.slice(0, 120)}`);
+  const waitlisted = drivers.find((d) => d.me?.active === false);
+  if (waitlisted) { const w = await call("POST", `/api/orders/${oid}/driver-accept`, {}, waitlisted.token); ok("Waitlisted driver cannot accept jobs", w.s === 403 && w.b?.code === "DRIVER_WAITLISTED", `${w.s} ${w.b?.code}`); }
+  const act = drivers.find((d) => d.me?.active);
+  const acc = await call("POST", `/api/orders/${oid}/driver-accept`, {}, act.token);
+  ok("Active founding driver accepts", acc.s === 200, `${acc.s} ${acc.b?.error || ""}`);
+  const dup = await call("POST", `/api/orders/${oid}/driver-accept`, {}, drivers[1].token);
+  ok("Only one driver can win an order", dup.s === 409 || dup.s === 403, `${dup.s}`);
+  const del = await call("POST", `/api/orders/${oid}/status`, { status: "delivered", engaged_distance: 3, distance_unit: "km", transport_mode: "car" }, act.token);
+  const st = JSON.stringify(del.b?.settlement || {});
+  ok("Delivered and settled", del.s === 200 && !!del.b?.settlement, `${del.s} ${del.b?.error || st.slice(0, 160)}`);
+  ok("100% of the $3 tip paid to the driver", /"tip(Cents)?":\s*(300|3(\.0+)?)\b/.test(st) || /tip[^,]*3\.00/.test(st), st.slice(0, 240));
+  ok("Founding bonus recorded as an incentive", /incentive[^,]*:\s*(100|1(\.0+)?)\b/i.test(st), st.slice(0, 240));
+}
+// Cancellation after acceptance: driver paid for engaged time, tip returned
+const o2 = await order(cust.token, BC_R, BC_M, 5);
+if (o2.b?.order_id) {
+  const act2 = drivers.filter((d) => d.me?.active)[1] || drivers[0];
+  await call("POST", `/api/orders/${o2.b.order_id}/ready-for-pickup`, {}, admin.token);
+  const a2 = await call("POST", `/api/orders/${o2.b.order_id}/driver-accept`, {}, act2.token);
+  const c2 = await call("POST", `/api/orders/${o2.b.order_id}/status`, { status: "cancelled", engaged_distance: 1, distance_unit: "km", transport_mode: "car" }, act2.token);
+  const s2 = JSON.stringify(c2.b?.settlement || {});
+  ok("Cancelled after acceptance: settled, tip not paid out", a2.s === 200 && c2.s === 200 && !/"tip(Cents)?":\s*(500|5(\.0+)?)\b/.test(s2), `${c2.s} ${s2}`);
+}
+// Team pages + password reset
+const bizz = await call("GET", "/api/biz/prospects", null, admin.token);
+ok("Business Hub pipeline served by the API (43 prospects)", bizz.s === 200 && Array.isArray(bizz.b) && bizz.b.length === 43, `${bizz.s} ${Array.isArray(bizz.b) ? bizz.b.length : bizz.b?.error}`);
+const denied = await call("GET", "/api/biz/prospects", null, cust.token);
+ok("Customers can't open the Business Hub", denied.s === 403);
+const fp = await call("POST", "/api/auth/forgot-password", { email: drivers[0].email });
+ok("Forgot password answers (no email actually sent from staging)", fp.s === 200, `${fp.s}`);
+
+console.log(`\n[SMOKE] ${pass}/${pass + fail} passed`);
+process.exit(fail ? 1 : 0);

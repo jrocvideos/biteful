@@ -1431,6 +1431,13 @@ const ensureBizTables = async () => {
       status TEXT NOT NULL DEFAULT 'contacted', follow_up_date DATE, notes TEXT, est_monthly_orders INTEGER DEFAULT 0,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_by TEXT, archived BOOLEAN NOT NULL DEFAULT FALSE)`);
+    // Team roles need to be allowed by the users table. Older databases only allow the original four roles.
+    const rc = await pool.query(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'users_role_check' AND conrelid = 'users'::regclass`);
+    if (rc.rows[0] && !/bizdev/.test(rc.rows[0].def)) {
+      await pool.query("ALTER TABLE users DROP CONSTRAINT users_role_check");
+      await pool.query(`ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('customer','driver','restaurant','restaurant_admin','admin','cgo','bizdev')) NOT VALID`);
+      console.log("[BIZ] users.role now allows cgo and bizdev");
+    }
     const n = await pool.query("SELECT COUNT(*)::int AS n FROM biz_prospects");
     if (n.rows[0].n === 0) {
       const seed = BIZ_SEED;
