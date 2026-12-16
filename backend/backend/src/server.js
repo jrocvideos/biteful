@@ -2610,7 +2610,7 @@ async function ensureMoneyTables() {
   for (const [name, cat, amt, cur, note] of [
     ["Railway (servers + database)", "hosting", 5, "USD", "Hobby plan, from the Railway bill (Dec 2026: $5/month, usage included)."],
     ["Supabase", "hosting", 0, "USD", "Enter the monthly amount."],
-    ["HostGator", "hosting", 33, "CAD", "About $33/month (J, Dec 16 2026) — confirm the exact amount and currency on the HostGator bill."],
+    ["HostGator", "hosting", 37, "CAD", "$37/month (J, Dec 16 2026) — confirm the currency on the HostGator bill."],
     ["Claude", "software", 0, "USD", "Enter the monthly amount."],
     ["Kimi", "software", 0, "USD", "Enter the monthly amount."],
   ]) await pool.query(`INSERT INTO operating_costs (name, category, monthly_amount, currency, notes) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (name) DO NOTHING`, [name, cat, amt, cur, note]);
