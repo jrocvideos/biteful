@@ -2609,7 +2609,7 @@ async function ensureMoneyTables() {
   await pool.query("INSERT INTO app_settings (key, value) VALUES ('fx_usd_cad', '1.38') ON CONFLICT (key) DO NOTHING");
   for (const [name, cat, amt, cur, note] of [
     ["Railway (servers + database)", "hosting", 5, "USD", "Hobby plan, from the Railway bill (Dec 2026: $5/month, usage included)."],
-    ["Supabase", "hosting", 0, "USD", "Enter the monthly amount."],
+    ["Supabase", "hosting", 25, "USD", "Pro plan $25 US/month (J, Dec 16 2026)."],
     ["HostGator", "hosting", 37, "CAD", "$37/month (J, Dec 16 2026) — confirm the currency on the HostGator bill."],
     ["Claude", "software", 30, "CAD", "About $30 CAD/month (J, Dec 16 2026)."],
     ["Kimi", "software", 0, "USD", "Enter the monthly amount."],
