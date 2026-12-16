@@ -1,76 +1,193 @@
-import { Smartphone, Download, CheckCircle, ChefHat, Globe } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { AlertCircle, ArrowRight, Check, ChefHat, Globe, Smartphone } from 'lucide-react';
+
+const restaurants = [
+  { name: 'Burger Vault', slug: 'burger-vault' },
+  { name: 'Papa Johns', slug: 'papa-johns' },
+  { name: 'Smoke2Snack', slug: 'smoke2snack' },
+  { name: 'Blue Water Cafe', slug: 'blue-water-cafe' },
+  { name: 'Sakura Sushi', slug: 'sakura-sushi' },
+  { name: 'Cuba Street Food', slug: 'cuba-street-food' },
+];
+
+const rolloutSteps = [
+  'Verify the restaurant account and its authorized kitchen access.',
+  'Install the reviewed, production-signed package on the restaurant tablet.',
+  'Select the authorized restaurant and verify live order flow before service.',
+];
 
 export const KDSDownload = () => {
   return (
-    <div className="min-h-screen bg-background flex items-center justify-center px-4 py-16">
-      <div className="max-w-2xl w-full">
-        <div className="text-center mb-10">
-          <div className="w-20 h-20 bg-primary/10 rounded-3xl flex items-center justify-center mx-auto mb-4">
-            <ChefHat className="w-10 h-10 text-primary" />
-          </div>
-          <h1 className="text-3xl font-bold mb-2">Boufet Kitchen Display</h1>
-          <p className="text-muted-foreground">Never lose another order in your kitchen</p>
-        </div>
-        <div className="grid md:grid-cols-2 gap-4 mb-6">
-          <div className="bg-card border border-border rounded-2xl p-6 shadow-sm">
-            <div className="flex items-center gap-4 mb-5">
-              <div className="w-12 h-12 bg-green-100 dark:bg-green-900/30 rounded-2xl flex items-center justify-center">
-                <Smartphone className="w-6 h-6 text-green-600" />
-              </div>
-              <div><h2 className="font-bold text-lg">Android Tablet</h2><p className="text-sm text-muted-foreground">Version 1.0.0 · ~101 MB</p></div>
+    <div className="min-h-screen bg-[#f8f8f8]">
+      <main className="mx-auto max-w-6xl px-5 pb-20 pt-28 sm:px-8 sm:pt-32">
+        <section className="grid items-center gap-10 pb-16 lg:grid-cols-[1.05fr_0.95fr] lg:gap-20 lg:pb-24">
+          <div>
+            <img
+              src="/boufet-kds-icon.svg"
+              alt="Boufet KDS app icon"
+              className="mb-8 h-20 w-20 rounded-[1.4rem] shadow-soft sm:h-24 sm:w-24"
+            />
+            <p className="mb-4 text-xs font-bold uppercase tracking-[0.22em] text-orange-600">Boufet for restaurants</p>
+            <h1 className="max-w-xl text-4xl font-bold leading-[1.05] tracking-[-0.04em] text-neutral-900 sm:text-5xl lg:text-6xl">
+              A dedicated kitchen screen for every restaurant.
+            </h1>
+            <p className="mt-6 max-w-xl text-base leading-7 text-neutral-600 sm:text-lg">
+              Boufet KDS now has its own native Android variant and restaurant-selection launcher. Production rollout remains gated while kitchen authentication and live order authorization are completed.
+            </p>
+            <div className="mt-8 flex flex-col gap-3 sm:flex-row">
+              <Link
+                to="/kds"
+                className="inline-flex min-h-12 items-center justify-center gap-2 rounded-lg bg-orange-500 px-6 py-3 text-sm font-bold text-slate-950 transition-colors hover:bg-orange-400 focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-offset-2"
+              >
+                Open KDS test workspace
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+              <a
+                href="#browser-access"
+                className="inline-flex min-h-12 items-center justify-center rounded-lg border border-neutral-300 bg-white px-6 py-3 text-sm font-bold text-neutral-800 transition-colors hover:bg-neutral-50 focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-offset-2"
+              >
+                Browser access
+              </a>
             </div>
-            <div className="space-y-2 mb-5">
-              {['Enable "Install unknown apps" in Settings','Tap Download APK below','Open downloaded file to install','Open app — your orders appear instantly'].map((step, i) => (
-                <div key={i} className="flex items-start gap-3">
-                  <div className="w-5 h-5 rounded-full bg-primary text-white text-xs flex items-center justify-center shrink-0 mt-0.5">{i + 1}</div>
-                  <p className="text-sm text-muted-foreground">{step}</p>
+          </div>
+
+          <div className="rounded-lg bg-white p-6 shadow-soft sm:p-8">
+            <div className="flex items-center justify-between gap-4 border-b border-neutral-200 pb-5">
+              <h2 className="text-xl font-bold tracking-tight text-neutral-900">Platform availability</h2>
+              <span className="text-xs font-semibold text-neutral-500">Version 1.0</span>
+            </div>
+            <dl>
+              <div className="border-b border-neutral-200 py-5">
+                <div className="flex items-start justify-between gap-4">
+                  <dt className="font-bold text-neutral-900">Android</dt>
+                  <dd className="text-right text-xs font-semibold text-orange-600">Managed testing</dd>
                 </div>
-              ))}
-            </div>
-            <a href="https://expo.dev/accounts/bloufet/projects/boufet-kds/builds/3adecc76-f1f1-4583-a959-8402ca4fc0c1"
-              target="_blank" rel="noreferrer"
-              className="w-full flex items-center justify-center gap-2 py-3 bg-primary text-primary-foreground rounded-xl font-bold hover:bg-primary/90 transition-colors">
-              <Download className="w-5 h-5" /> Download Android APK
-            </a>
-          </div>
-          <div className="bg-card border border-border rounded-2xl p-6 shadow-sm">
-            <div className="flex items-center gap-4 mb-5">
-              <div className="w-12 h-12 bg-blue-100 dark:bg-blue-900/30 rounded-2xl flex items-center justify-center">
-                <Globe className="w-6 h-6 text-blue-600" />
+                <dd className="mt-1 text-sm text-neutral-500">Native restaurant KDS variant</dd>
               </div>
-              <div><h2 className="font-bold text-lg">Any Browser</h2><p className="text-sm text-muted-foreground">iPad, laptop, any device</p></div>
-            </div>
-            <div className="space-y-2 mb-5">
-              {['Open browser on your tablet or laptop','Go to your restaurant URL below','Bookmark it for quick access','Works on iPad, Android, any screen'].map((step, i) => (
-                <div key={i} className="flex items-start gap-3">
-                  <div className="w-5 h-5 rounded-full bg-blue-600 text-white text-xs flex items-center justify-center shrink-0 mt-0.5">{i + 1}</div>
-                  <p className="text-sm text-muted-foreground">{step}</p>
+              <div className="border-b border-neutral-200 py-5">
+                <div className="flex items-start justify-between gap-4">
+                  <dt className="font-bold text-neutral-900">Tablet or laptop</dt>
+                  <dd className="text-right text-xs font-semibold text-orange-600">Browser access</dd>
                 </div>
-              ))}
-            </div>
-            <div className="space-y-2">
-              {[{name:'Burger Vault',slug:'burger-vault'},{name:'Papa Johns',slug:'papa-johns'},{name:'Smoke2Snack',slug:'smoke2snack'},{name:'Blue Water Cafe',slug:'blue-water-cafe'}].map(r => (
-                <a key={r.slug} href={`/r/${r.slug}/orders`} className="flex flex-col gap-1 px-3 py-2 bg-muted rounded-lg hover:bg-primary/10 transition-colors group sm:flex-row sm:items-center sm:justify-between">
-                  <span className="text-sm font-medium">{r.name}</span>
-                  <span className="text-xs text-muted-foreground break-all group-hover:text-primary">boufet.com/r/{r.slug}/orders →</span>
-                </a>
-              ))}
-            </div>
-          </div>
-        </div>
-        <div className="bg-card border border-border rounded-2xl p-6">
-          <h3 className="font-bold mb-4 text-center">What's included</h3>
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-            {['3-column kitchen display','Real-time order alerts','Express order priority','Wedding & event orders','One-tap order workflow','Works offline (demo mode)','Auto-archive after 2hrs','Sound notifications','Any tablet or browser'].map(f => (
-              <div key={f} className="flex items-center gap-2">
-                <CheckCircle className="w-4 h-4 text-primary flex-shrink-0" />
-                <span className="text-sm text-muted-foreground">{f}</span>
+                <dd className="mt-1 text-sm text-neutral-500">Restaurant-specific web workspace</dd>
               </div>
-            ))}
+              <div className="pt-5">
+                <div className="flex items-start justify-between gap-4">
+                  <dt className="font-bold text-neutral-900">Installation identity</dt>
+                  <dd className="text-right text-xs font-semibold text-neutral-700">Separate from driver app</dd>
+                </div>
+                <dd className="mt-1 break-all text-sm text-neutral-500">com.biteful.kds</dd>
+              </div>
+            </dl>
           </div>
-        </div>
-        <p className="text-center text-xs text-muted-foreground mt-6">Free during Boufet beta · No subscription required · Setup takes under 5 minutes</p>
-      </div>
+        </section>
+
+        <section className="grid gap-6 border-t border-neutral-200 pt-14 lg:grid-cols-2">
+          <article className="rounded-lg bg-white p-6 shadow-soft sm:p-8">
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <Smartphone className="h-6 w-6 text-orange-600" aria-hidden="true" />
+                <h2 className="text-2xl font-bold tracking-tight text-neutral-900">Android tablet</h2>
+              </div>
+              <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-800">Test build</span>
+            </div>
+            <p className="mt-5 text-sm leading-6 text-neutral-600">
+              The native app opens at restaurant selection and uses <span className="font-semibold text-neutral-900">com.biteful.kds</span>, so it can be installed alongside Boufet Driver without replacing it.
+            </p>
+
+            <dl className="mt-6 grid grid-cols-2 gap-x-4 gap-y-5 border-y border-neutral-200 py-5 text-sm">
+              <div>
+                <dt className="text-xs text-neutral-500">Version</dt>
+                <dd className="mt-1 font-semibold text-neutral-900">1.0 (build 1)</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-neutral-500">Requires</dt>
+                <dd className="mt-1 font-semibold text-neutral-900">Android 7.0+</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-neutral-500">Distribution</dt>
+                <dd className="mt-1 font-semibold text-neutral-900">Boufet-managed testing</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-neutral-500">Public APK</dt>
+                <dd className="mt-1 font-semibold text-neutral-900">Not yet available</dd>
+              </div>
+            </dl>
+
+            <ol className="mt-6 space-y-4">
+              {rolloutSteps.map((step, index) => (
+                <li key={step} className="flex items-start gap-3 text-sm leading-6 text-neutral-600">
+                  <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-orange-50 text-xs font-bold text-orange-700">
+                    {index + 1}
+                  </span>
+                  <span>{step}</span>
+                </li>
+              ))}
+            </ol>
+
+            <p className="mt-7 flex items-start gap-2 rounded-lg bg-amber-50 p-4 text-xs leading-5 text-amber-900">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              No public APK is offered yet. Production signing, physical-tablet testing, restaurant authentication, and server-side order authorization are still required.
+            </p>
+          </article>
+
+          <article id="browser-access" className="scroll-mt-24 rounded-lg bg-white p-6 shadow-soft sm:p-8">
+            <div className="flex items-center gap-3">
+              <Globe className="h-6 w-6 text-orange-600" aria-hidden="true" />
+              <h2 className="text-2xl font-bold tracking-tight text-neutral-900">Browser workspace</h2>
+            </div>
+            <p className="mt-5 text-sm leading-6 text-neutral-600">
+              Open a restaurant-specific test workspace on an iPad, Android tablet, laptop, or desktop browser.
+            </p>
+
+            <div className="mt-6 divide-y divide-neutral-200 border-y border-neutral-200">
+              {restaurants.map((restaurant) => (
+                <Link
+                  key={restaurant.slug}
+                  to={`/r/${restaurant.slug}/orders`}
+                  className="group flex min-h-14 items-center justify-between gap-4 py-3 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                  <span className="flex items-center gap-3 text-sm font-semibold text-neutral-800">
+                    <ChefHat className="h-4 w-4 text-neutral-400 transition-colors group-hover:text-orange-600" aria-hidden="true" />
+                    {restaurant.name}
+                  </span>
+                  <ArrowRight className="h-4 w-4 text-orange-600 transition-transform group-hover:translate-x-1" aria-hidden="true" />
+                </Link>
+              ))}
+            </div>
+
+            <p className="mt-5 text-xs leading-5 text-neutral-500">
+              Disconnected workspaces can display demonstration orders. Do not use demonstration data to prepare or fulfill real customer orders.
+            </p>
+          </article>
+        </section>
+
+        <section className="mt-14 border-t border-neutral-200 pt-10">
+          <div className="grid gap-8 md:grid-cols-2">
+            <div>
+              <h2 className="text-lg font-bold text-neutral-900">Before restaurant rollout</h2>
+              <ul className="mt-4 space-y-3 text-sm leading-6 text-neutral-600">
+                <li className="flex items-start gap-2">
+                  <Check className="mt-1 h-4 w-4 shrink-0 text-orange-600" aria-hidden="true" />
+                  Confirm the signed app identity and restaurant account before installation.
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check className="mt-1 h-4 w-4 shrink-0 text-orange-600" aria-hidden="true" />
+                  Verify incoming orders and every status action on the actual restaurant tablet.
+                </li>
+              </ul>
+            </div>
+            <div className="md:text-right">
+              <h2 className="text-lg font-bold text-neutral-900">Looking for the driver app?</h2>
+              <p className="mt-3 text-sm leading-6 text-neutral-600">Driver and restaurant installations remain separate.</p>
+              <Link to="/driver-download" className="mt-4 inline-flex items-center gap-2 text-sm font-bold text-orange-600 hover:text-orange-800">
+                View driver app options
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
+        </section>
+      </main>
     </div>
   );
 };

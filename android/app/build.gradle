@@ -1,8 +1,34 @@
 apply plugin: 'com.android.application'
 
+// Release signing can come from an ignored android/keystore.properties file or CI
+// environment variables. Never commit the keystore, passwords, or properties file.
+def releaseKeystoreProperties = new Properties()
+def releaseKeystorePropertiesFile = rootProject.file('keystore.properties')
+if (releaseKeystorePropertiesFile.exists()) {
+    releaseKeystorePropertiesFile.withInputStream { releaseKeystoreProperties.load(it) }
+}
+
+def releaseSigning = [
+    storeFile: System.getenv('BOUFET_ANDROID_KEYSTORE_PATH') ?: releaseKeystoreProperties.getProperty('storeFile'),
+    storePassword: System.getenv('BOUFET_ANDROID_KEYSTORE_PASSWORD') ?: releaseKeystoreProperties.getProperty('storePassword'),
+    keyAlias: System.getenv('BOUFET_ANDROID_KEY_ALIAS') ?: releaseKeystoreProperties.getProperty('keyAlias'),
+    keyPassword: System.getenv('BOUFET_ANDROID_KEY_PASSWORD') ?: releaseKeystoreProperties.getProperty('keyPassword')
+]
+def suppliedSigningValues = releaseSigning.count { _, value -> value?.trim() }
+def hasReleaseSigning = suppliedSigningValues == releaseSigning.size()
+if (suppliedSigningValues > 0 && !hasReleaseSigning) {
+    throw new GradleException('Incomplete Android release signing configuration. Supply the keystore path, keystore password, key alias, and key password.')
+}
+if (!hasReleaseSigning) {
+    logger.warn('Android release signing is not configured; release output will be unsigned and must not be distributed as production.')
+}
+
 android {
     namespace = "com.biteful.app"
     compileSdk = rootProject.ext.compileSdkVersion
+    buildFeatures {
+        buildConfig = true
+    }
     defaultConfig {
         applicationId "com.biteful.app"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -16,8 +42,42 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    flavorDimensions += "product"
+    productFlavors {
+        driver {
+            dimension "product"
+            applicationId "com.biteful.app"
+            buildConfigField "String", "LAUNCH_PATH", '""'
+            resValue "string", "app_name", "Boufet Driver"
+            resValue "string", "title_activity_main", "Boufet Driver"
+            resValue "string", "package_name", "com.biteful.app"
+            resValue "string", "custom_url_scheme", "com.biteful.app"
+        }
+        kds {
+            dimension "product"
+            applicationId "com.biteful.kds"
+            buildConfigField "String", "LAUNCH_PATH", '"/kds"'
+            resValue "string", "app_name", "Boufet KDS"
+            resValue "string", "title_activity_main", "Boufet KDS"
+            resValue "string", "package_name", "com.biteful.kds"
+            resValue "string", "custom_url_scheme", "com.biteful.kds"
+        }
+    }
+    signingConfigs {
+        release {
+            if (hasReleaseSigning) {
+                storeFile rootProject.file(releaseSigning.storeFile)
+                storePassword releaseSigning.storePassword
+                keyAlias releaseSigning.keyAlias
+                keyPassword releaseSigning.keyPassword
+            }
+        }
+    }
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

@@ -16,6 +16,7 @@ const LoginPage = lazy(() => import('./pages/LoginPage').then((module) => ({ def
 const SignupPage = lazy(() => import('./pages/SignupPage').then((module) => ({ default: module.SignupPage })));
 const RestaurantDashboard = lazy(() => import('./pages/RestaurantDashboard').then((module) => ({ default: module.RestaurantDashboard })));
 const RestaurantKDS = lazy(() => import('./pages/RestaurantKDS').then((module) => ({ default: module.RestaurantKDS })));
+const KdsLauncher = lazy(() => import('./pages/KdsLauncher').then((module) => ({ default: module.KdsLauncher })));
 const DriverDashboard = lazy(() => import('./pages/DriverDashboard').then((module) => ({ default: module.DriverDashboard })));
 const CGOCommandCenter = lazy(() => import('./pages/CGOCommandCenter').then((module) => ({ default: module.CGOCommandCenter })));
 const KDSDownload = lazy(() => import('./pages/KDSDownload').then((module) => ({ default: module.KDSDownload })));
@@ -67,7 +68,7 @@ function AppInner() {
           <Route path="/signup" element={<SignupPage />} />
           <Route path="/restaurant-dashboard" element={<RestaurantDashboard />} />
           <Route path="/r/:slug/orders" element={<RestaurantKDS />} />
-          <Route path="/kds" element={<RestaurantKDS />} />
+          <Route path="/kds" element={<KdsLauncher />} />
           <Route path="/kds/:slug" element={<RestaurantKDS />} />
           <Route path="/biz" element={<YolandaDashboard />} />
           <Route path="/cgo" element={<CGOCommandCenter />} />
