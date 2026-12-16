@@ -1,10 +1,11 @@
 import { useParams, useNavigate } from 'react-router-dom';
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { Star, Clock, Bike, ArrowLeft, Plus, Heart, Share2, MapPin } from 'lucide-react';
+import { Star, Clock, Bike, ArrowLeft, Plus, Heart, Share2 } from 'lucide-react';
 import { restaurants } from '../data/restaurants';
 import { getRestaurants, getMenu } from '../lib/api';
 import { MenuItem } from '../types';
+import { Seo, absoluteUrl } from '../components/Seo';
 const sf = (n:any) => { const v=Number(n); return isNaN(v)?"0.00":v.toFixed(2); };
 
 interface RestaurantDetailProps {
@@ -38,6 +39,12 @@ export const RestaurantDetail = ({ onAddToCart }: RestaurantDetailProps) => {
   if (!restaurant) {
     return (
       <div className="pt-32 text-center">
+        <Seo
+          title="Restaurant Not Found | Boufet"
+          description="The requested restaurant could not be found on Boufet."
+          path={id ? `/restaurant/${id}` : '/restaurants'}
+          noIndex
+        />
         <h1 className="text-2xl font-bold mb-4">Restaurant not found</h1>
         <button onClick={() => navigate('/')} className="text-primary hover:underline">Go back home</button>
       </div>
@@ -47,9 +54,35 @@ export const RestaurantDetail = ({ onAddToCart }: RestaurantDetailProps) => {
   const allItems = menuItems.length > 0 ? menuItems : (restaurant.menu || []);
   const popularItems = allItems.filter((m: any) => m.popular || m.is_popular);
   const regularItems = allItems.filter((m: any) => !m.popular && !m.is_popular);
+  const canonicalPath = `/restaurant/${restaurant.id || id}`;
+  const canonicalUrl = absoluteUrl(canonicalPath);
+  const cuisine = restaurant.cuisine || restaurant.cuisine_type;
+  const restaurantImage = restaurant.image || restaurant.image_url;
+  const description = restaurant.description || `View the ${restaurant.name} menu and check local delivery availability with Boufet.`;
+  const isStore = /vape|convenience|store|shop/i.test(String(cuisine || ''));
+  const structuredData = {
+    '@context': 'https://schema.org',
+    '@type': isStore ? 'Store' : 'Restaurant',
+    '@id': `${canonicalUrl}#business`,
+    name: restaurant.name,
+    url: canonicalUrl,
+    description,
+    ...(restaurantImage ? { image: absoluteUrl(restaurantImage) } : {}),
+    ...(cuisine && !isStore ? { servesCuisine: cuisine } : {}),
+    ...(restaurant.address ? { address: restaurant.address } : {}),
+    ...(!isStore ? { hasMenu: canonicalUrl } : {}),
+  };
 
   return (
     <main className="pt-24 pb-20">
+      <Seo
+        title={`${restaurant.name} Menu & Delivery | Boufet`}
+        description={description}
+        path={canonicalPath}
+        image={restaurantImage}
+        imageAlt={`${restaurant.name} food and menu`}
+        structuredData={structuredData}
+      />
       {/* Hero Image */}
       <div className="relative h-64 md:h-80 lg:h-96 overflow-hidden">
         <img src={restaurant.image} alt={restaurant.name} className="w-full h-full object-cover" />
@@ -76,11 +109,10 @@ export const RestaurantDetail = ({ onAddToCart }: RestaurantDetailProps) => {
             </span>
             <h1 className="text-3xl md:text-5xl font-bold text-white mb-2">{restaurant.name}</h1>
             <p className="text-white/80 mb-4 max-w-xl">{restaurant.description}</p>
-            <div className="flex items-center gap-6 text-white/90 text-sm">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 sm:gap-6 text-white/90 text-sm">
               <div className="flex items-center gap-1"><Star className="w-4 h-4 fill-yellow-400 text-yellow-400" /><span className="font-bold">{restaurant.rating}</span><span>({restaurant.reviewCount})</span></div>
               <div className="flex items-center gap-1"><Clock className="w-4 h-4" /><span>{restaurant.deliveryTime}</span></div>
               <div className="flex items-center gap-1"><Bike className="w-4 h-4" /><span>{restaurant.deliveryFee === 0 ? 'Free delivery' : `$${restaurant.deliveryFee} delivery`}</span></div>
-              <div className="flex items-center gap-1"><MapPin className="w-4 h-4" /><span>0.8 mi away</span></div>
             </div>
           </motion.div>
         </div>
@@ -125,22 +157,22 @@ export const RestaurantDetail = ({ onAddToCart }: RestaurantDetailProps) => {
 
 const MenuItemCard = ({ item, restaurant, onAddToCart }: { item: MenuItem; restaurant: any; onAddToCart: any }) => (
   <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
-    className="flex items-center justify-between p-4 rounded-2xl bg-card border border-border hover:shadow-soft transition-all group">
+    className="flex items-start sm:items-center justify-between gap-3 sm:gap-0 p-4 rounded-2xl bg-card border border-border hover:shadow-soft transition-all group">
     {item.image && (
-      <div className="w-24 h-24 rounded-xl overflow-hidden flex-shrink-0 mr-4 bg-muted">
+      <div className="w-16 h-16 sm:w-24 sm:h-24 rounded-xl overflow-hidden flex-shrink-0 mr-0 sm:mr-4 bg-muted">
         <img src={item.image} alt={item.name} className="w-full h-full object-cover" />
       </div>
     )}
-    <div className="flex-1">
-      <div className="flex items-center gap-2 mb-1">
-        <h3 className="font-semibold text-foreground">{item.name}</h3>
+    <div className="flex-1 min-w-0">
+      <div className="flex flex-wrap items-center gap-2 mb-1">
+        <h3 className="font-semibold text-foreground break-words">{item.name}</h3>
         {item.popular && <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-xs font-medium">Popular</span>}
       </div>
-      <p className="text-sm text-muted-foreground mb-2">{item.description}</p>
+      <p className="text-sm text-muted-foreground mb-2 break-words">{item.description}</p>
       <p className="font-bold text-primary">${sf(item.price)}</p>
     </div>
-    <button onClick={() => onAddToCart(item, restaurant.id, restaurant.name)}
-      className="ml-4 p-3 rounded-full bg-primary text-primary-foreground hover:scale-110 transition-transform shadow-glow">
+    <button type="button" aria-label={`Add ${item.name} to cart`} onClick={() => onAddToCart(item, restaurant.id, restaurant.name)}
+      className="ml-0 sm:ml-4 p-3 flex-shrink-0 rounded-full bg-primary text-primary-foreground hover:scale-110 transition-transform shadow-glow">
       <Plus className="w-5 h-5" />
     </button>
   </motion.div>

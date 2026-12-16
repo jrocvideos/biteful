@@ -1,5 +1,8 @@
 import { useState, useEffect } from 'react';
 import { io } from 'socket.io-client';
+import { DriverAccountStatus } from '../components/DriverAccountStatus';
+import type { DriverAccountStatus as AccountStatus } from '../components/DriverAccountStatus';
+import { useAuth } from '../lib/auth';
 
 const CGO_API_URL = 'https://boufet.com/cgo/api';
 
@@ -11,65 +14,94 @@ interface Order {
 }
 
 export function DriverDashboard() {
+  const { user } = useAuth();
   const [activeJobs, setActiveJobs] = useState<Order[]>([]);
+  // This controls presentation only. Protected APIs must independently verify current driver status.
+  const rawAccountStatus = user?.account_status?.trim().toLowerCase();
+  const accountStatus: AccountStatus = user?.is_active === false ||
+    (rawAccountStatus !== undefined && rawAccountStatus !== 'active' && rawAccountStatus !== 'activated')
+    ? 'deactivated'
+    : 'activated';
+  const deactivated = accountStatus === 'deactivated';
 
   useEffect(() => {
-    const s = io('wss://boufet.com/cgo/ws');
+    if (deactivated) {
+      setActiveJobs([]);
+      return;
+    }
+    const s = io('https://api.boufet.com', { transports: ['websocket', 'polling'], reconnection: true });
     s.on('new_order', (order: Order) => { if (order.orderType === 'delivery') setActiveJobs(prev => [order, ...prev]); });
     s.on('order_status_change', ({ id, status }: { id: string; status: string }) => {
       if (status === 'delivered') setActiveJobs(prev => prev.filter(o => o.id !== id));
     });
     return () => { s.disconnect(); };
-  }, []);
+  }, [deactivated]);
 
   const acceptJob = async (orderId: string) => {
+    if (deactivated) return;
     await fetch(`${CGO_API_URL}/orders/${orderId}/status`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'with_driver', updatedAt: new Date().toISOString() }) });
     setActiveJobs(prev => prev.map(o => o.id === orderId ? { ...o, status: 'with_driver' } : o));
   };
   const markDelivered = async (orderId: string) => {
+    if (deactivated) return;
     await fetch(`${CGO_API_URL}/orders/${orderId}/status`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'delivered', updatedAt: new Date().toISOString() }) });
     setActiveJobs(prev => prev.filter(o => o.id !== orderId));
   };
 
   return (
     <div className="min-h-screen bg-slate-950 text-white">
-      <div className="bg-slate-900 px-4 py-2 flex items-center justify-between text-sm border-b border-slate-700">
-        <div className="flex items-center gap-4">
-          <span className="font-bold text-lg">Boufet Driver</span>
-          <span className="text-slate-500">|</span>
-          <a href="https://boufet.com/cgo" className="hover:text-blue-400">CGO</a>
-          <a href="https://boufet.com/kds" className="hover:text-orange-400">KDS</a>
-          <a href="https://boufet.com" className="hover:text-purple-400">Main</a>
+      <div className="bg-slate-900 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-sm border-b border-slate-700" style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:gap-4">
+          <span className="font-bold text-lg whitespace-nowrap">Boufet Driver</span>
+          <span className="text-slate-500 hidden sm:inline">|</span>
+          <a href="https://boufet.com/cgo" className="inline-flex min-h-10 items-center px-2 hover:text-blue-400">CGO</a>
+          <a href="https://boufet.com/kds" className="inline-flex min-h-10 items-center px-2 hover:text-orange-400">KDS</a>
+          <a href="https://boufet.com" className="inline-flex min-h-10 items-center px-2 hover:text-purple-400">Main</a>
         </div>
-        <div className="text-green-400 text-xs">Online</div>
+        <div className={`ml-auto inline-flex items-center gap-2 text-xs font-semibold ${deactivated ? 'text-red-400' : 'text-emerald-400'}`}>
+          <span className={`h-2 w-2 rounded-full ${deactivated ? 'bg-red-400' : 'bg-emerald-400'}`} />
+          {deactivated ? 'Deactivated' : 'Activated'}
+        </div>
       </div>
-      <div className="p-4 max-w-4xl mx-auto">
-        <h1 className="text-2xl font-bold mb-4">Active Deliveries</h1>
-        {activeJobs.length === 0 && <div className="text-slate-500 text-center py-20">No active delivery jobs. Waiting for orders...</div>}
-        <div className="space-y-3">
-          {activeJobs.map(job => (
-            <div key={job.id} className="bg-slate-800 rounded-lg p-4 border border-slate-700">
-              <div className="flex justify-between items-start mb-2">
-                <div>
-                  <div className="font-bold text-lg">{job.orderNumber}</div>
-                  <div className="text-slate-400 text-sm">{job.customerName}</div>
-                  <div className="text-orange-400 text-sm mt-1">{job.address}</div>
+      <div className="mx-auto max-w-4xl space-y-6 p-4 sm:p-6">
+        <DriverAccountStatus
+          status={accountStatus}
+          driverId={deactivated ? user?.id : undefined}
+          reason={user?.deactivation_reason}
+          effectiveAt={user?.deactivated_at}
+          appealStatus={user?.appeal_status}
+        />
+
+        {!deactivated && (
+          <section aria-labelledby="active-deliveries-title">
+            <h2 id="active-deliveries-title" className="mb-4 text-2xl font-bold">Active Deliveries</h2>
+            {activeJobs.length === 0 && <div className="py-20 text-center text-slate-500">No active delivery jobs. Waiting for orders...</div>}
+            <div className="space-y-3">
+              {activeJobs.map(job => (
+                <div key={job.id} className="rounded-lg border border-slate-700 bg-slate-800 p-4">
+                  <div className="mb-2 flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-lg font-bold">{job.orderNumber}</div>
+                      <div className="text-sm text-slate-400">{job.customerName}</div>
+                      <div className="mt-1 break-words text-sm text-orange-400">{job.address}</div>
+                    </div>
+                    <div className="flex-shrink-0 text-right">
+                      <div className="text-2xl font-bold">${job.total.toFixed(2)}</div>
+                      <div className="text-sm text-green-400">Tip: ${job.tip.toFixed(2)}</div>
+                      {job.isExpress && <span className="mt-1 inline-block rounded bg-red-600 px-2 py-1 text-xs">EXPRESS</span>}
+                    </div>
+                  </div>
+                  <div className="mb-3 text-sm text-slate-300">{job.items.map(i => `${i.quantity}x ${i.name}`).join(', ')}</div>
+                  <div className="flex flex-wrap gap-2">
+                    {job.status === 'incoming' && <button onClick={() => acceptJob(job.id)} className="min-h-11 flex-1 rounded bg-green-600 py-2 font-semibold hover:bg-green-500">Accept Delivery</button>}
+                    {job.status === 'with_driver' && <button onClick={() => markDelivered(job.id)} className="min-h-11 flex-1 rounded bg-blue-600 py-2 font-semibold hover:bg-blue-500">Mark Delivered</button>}
+                    <button className="min-h-11 bg-slate-700 px-4 rounded hover:bg-slate-600">Call</button>
+                  </div>
                 </div>
-                <div className="text-right">
-                  <div className="text-2xl font-bold">${job.total.toFixed(2)}</div>
-                  <div className="text-green-400 text-sm">Tip: ${job.tip.toFixed(2)}</div>
-                  {job.isExpress && <span className="text-xs bg-red-600 px-2 py-1 rounded mt-1 inline-block">EXPRESS</span>}
-                </div>
-              </div>
-              <div className="text-sm text-slate-300 mb-3">{job.items.map(i => `${i.quantity}x ${i.name}`).join(', ')}</div>
-              <div className="flex gap-2">
-                {job.status === 'incoming' && <button onClick={() => acceptJob(job.id)} className="flex-1 bg-green-600 hover:bg-green-500 py-2 rounded font-semibold">Accept Delivery</button>}
-                {job.status === 'with_driver' && <button onClick={() => markDelivered(job.id)} className="flex-1 bg-blue-600 hover:bg-blue-500 py-2 rounded font-semibold">Mark Delivered</button>}
-                <button className="px-4 bg-slate-700 hover:bg-slate-600 rounded">Call</button>
-              </div>
+              ))}
             </div>
-          ))}
-        </div>
+          </section>
+        )}
       </div>
     </div>
   );

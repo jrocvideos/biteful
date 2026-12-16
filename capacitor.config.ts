@@ -1,12 +1,12 @@
 import { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.boufet.app',
-  appName: 'Boufet',
+  appId: 'com.biteful.app',
+  appName: 'Boufet Driver',
   webDir: 'dist',
   server: {
     androidScheme: 'https',
-    url: 'https://boufet.com/driver'
+    iosScheme: 'https'
   }
 };
 

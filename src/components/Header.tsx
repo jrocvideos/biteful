@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../lib/auth';
 import { MapPin, ShoppingCart, Search, Bike, Store, User, LogOut, Menu, X } from 'lucide-react';
 import { useCity } from '../hooks/useCity';
+import { customerLocationLabel, useCustomerLocation } from '../hooks/useNearbyRestaurants';
 
 interface HeaderProps {
   cartCount: number;
@@ -16,6 +17,10 @@ export const Header = ({ cartCount, onCartClick }: HeaderProps) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const { city } = useCity();
+  const { location: customerLocation, postalCode: customerPostalCode } = useCustomerLocation();
+  const deliveryLocation = customerLocation
+    ? customerLocationLabel(customerLocation)
+    : customerPostalCode ? `Near ${customerPostalCode}` : city.shortName;
   const location = useLocation();
 
   return (
@@ -40,30 +45,30 @@ export const Header = ({ cartCount, onCartClick }: HeaderProps) => {
           </nav>
 
           <div className="flex items-center gap-2">
-            <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-muted text-sm text-muted-foreground">
+            <div className="hidden sm:flex lg:hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-muted text-sm text-muted-foreground">
               <MapPin className="w-3.5 h-3.5" />
-              <span className="font-medium">{city.shortName}</span>
+              <span className="font-medium" title={`Delivery location: ${deliveryLocation}`}>{deliveryLocation}</span>
             </div>
-            <button className="p-2 rounded-lg hover:bg-muted transition-colors" onClick={() => setSearchOpen(!searchOpen)}>
+            <button type="button" aria-label={searchOpen ? 'Close search' : 'Open search'} aria-expanded={searchOpen} className="h-11 w-11 sm:h-10 sm:w-10 inline-flex items-center justify-center rounded-lg hover:bg-muted transition-colors" onClick={() => setSearchOpen(!searchOpen)}>
               <Search className="w-5 h-5" />
             </button>
             {user ? (
               <div className="flex items-center gap-2">
                 <span className="text-sm font-medium text-foreground hidden md:block">Hi, {user.first_name || user.email.split('@')[0]}</span>
-                <button onClick={logout} className="p-2 rounded-lg hover:bg-muted transition-colors" title="Sign out">
+                <button type="button" aria-label="Sign out" onClick={logout} className="h-11 w-11 sm:h-10 sm:w-10 inline-flex items-center justify-center rounded-lg hover:bg-muted transition-colors" title="Sign out">
                   <LogOut className="w-5 h-5 text-muted-foreground" />
                 </button>
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <Link to="/login" className="px-4 py-2 text-sm font-medium text-foreground hover:bg-muted rounded-lg transition-colors">Sign In</Link>
-                <Link to="/signup" className="px-4 py-2 text-sm font-medium bg-teal-600 text-white rounded-lg hover:bg-teal-700 transition-colors">Sign Up</Link>
+                <Link to="/login" className="hidden sm:block px-4 py-2 text-sm font-medium text-foreground hover:bg-muted rounded-lg transition-colors">Sign In</Link>
+                <Link to="/signup" className="hidden sm:block px-4 py-2 text-sm font-medium bg-teal-600 text-white rounded-lg hover:bg-teal-700 transition-colors">Sign Up</Link>
               </div>
             )}
-            <button className="md:hidden p-2 rounded-lg hover:bg-muted transition-colors" onClick={() => setMenuOpen(!menuOpen)}>
+            <button type="button" aria-label={menuOpen ? 'Close menu' : 'Open menu'} aria-expanded={menuOpen} className="md:hidden h-11 w-11 sm:h-10 sm:w-10 inline-flex items-center justify-center rounded-lg hover:bg-muted transition-colors" onClick={() => setMenuOpen(!menuOpen)}>
               {menuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
-            <button className="p-2 rounded-lg hover:bg-muted transition-colors relative" onClick={onCartClick}>
+            <button type="button" aria-label={`Open cart${cartCount ? `, ${cartCount} items` : ''}`} className="h-11 w-11 sm:h-10 sm:w-10 inline-flex items-center justify-center rounded-lg hover:bg-muted transition-colors relative" onClick={onCartClick}>
               <ShoppingCart className="w-5 h-5" />
               {cartCount > 0 && (
                 <span className="absolute -top-1 -right-1 w-5 h-5 bg-primary text-primary-foreground text-xs font-bold rounded-full flex items-center justify-center">

@@ -19,3 +19,10 @@ pnpm-debug.log*
 *.sln
 *.sw?
 *.tsbuildinfo
+
+# Native signing credentials and local signing configuration
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+android/keystore.properties

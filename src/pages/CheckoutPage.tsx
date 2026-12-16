@@ -180,15 +180,15 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
   return (
     <div className="min-h-screen pt-24 pb-12 bg-background">
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center gap-4 mb-8">
+        <div className="flex items-center gap-1 sm:gap-4 mb-8">
           {['Cart', 'Delivery', 'Payment'].map((s, i) => {
             const steps = ['cart', 'delivery', 'payment'];
             const isActive = steps[i] === step;
             const isDone = steps.indexOf(step) > i;
             return (
-              <div key={s} className="flex items-center gap-2">
-                <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold ${isActive ? 'bg-primary text-primary-foreground' : isDone ? 'bg-green-500 text-white' : 'bg-muted text-muted-foreground'}`}>{isDone ? '✓' : i + 1}</div>
-                <span className={`text-sm font-medium ${isActive ? 'text-foreground' : 'text-muted-foreground'}`}>{s}</span>
+              <div key={s} className="flex items-center gap-1 sm:gap-2">
+                <div className={`w-7 h-7 sm:w-8 sm:h-8 flex-shrink-0 rounded-full flex items-center justify-center text-xs sm:text-sm font-bold ${isActive ? 'bg-primary text-primary-foreground' : isDone ? 'bg-green-500 text-white' : 'bg-muted text-muted-foreground'}`}>{isDone ? '✓' : i + 1}</div>
+                <span className={`text-xs sm:text-sm font-medium ${isActive ? 'text-foreground' : 'text-muted-foreground'}`}>{s}</span>
                 {i < 2 && <ChevronRight className="w-4 h-4 text-muted-foreground" />}
               </div>
             );
@@ -201,26 +201,26 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
               <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
                 <h1 className="text-2xl font-bold mb-6">Your Cart</h1>
                 {Object.entries(restaurantGroups).map(([restaurantId, groupItems]) => (
-                  <div key={restaurantId} className="bg-card rounded-2xl border border-border p-6 mb-4">
+                  <div key={restaurantId} className="bg-card rounded-2xl border border-border p-4 sm:p-6 mb-4">
                     <h3 className="font-bold text-lg mb-4">{groupItems[0].restaurantName}</h3>
                     <div className="space-y-4">
                       {groupItems.map((item) => (
-                        <div key={`${item.id}-${item.restaurantId}`} className="flex items-center gap-4">
-                          <div className="w-20 h-20 rounded-xl bg-muted overflow-hidden flex-shrink-0">
+                        <div key={`${item.id}-${item.restaurantId}`} className="flex flex-wrap items-center gap-3 sm:gap-4">
+                          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl bg-muted overflow-hidden flex-shrink-0">
                             <img src={item.image} alt={item.name} className="w-full h-full object-cover" />
                           </div>
                           <div className="flex-1 min-w-0">
                             <h4 className="font-semibold truncate">{item.name}</h4>
                             <p className="text-sm text-muted-foreground">${sf(item.price)} each</p>
                           </div>
-                          <div className="flex items-center gap-3">
-                            <button onClick={() => onUpdateQuantity(item.id, item.restaurantId, item.quantity - 1)} className="w-8 h-8 rounded-full border border-border flex items-center justify-center hover:bg-muted"><Minus className="w-4 h-4" /></button>
+                          <div className="order-last w-full flex items-center justify-end gap-3 sm:order-none sm:w-auto">
+                            <button type="button" aria-label={`Decrease ${item.name} quantity`} onClick={() => onUpdateQuantity(item.id, item.restaurantId, item.quantity - 1)} className="w-11 h-11 sm:w-9 sm:h-9 rounded-full border border-border flex items-center justify-center hover:bg-muted"><Minus className="w-4 h-4" /></button>
                             <span className="w-8 text-center font-semibold">{item.quantity}</span>
-                            <button onClick={() => onUpdateQuantity(item.id, item.restaurantId, item.quantity + 1)} className="w-8 h-8 rounded-full border border-border flex items-center justify-center hover:bg-muted"><Plus className="w-4 h-4" /></button>
+                            <button type="button" aria-label={`Increase ${item.name} quantity`} onClick={() => onUpdateQuantity(item.id, item.restaurantId, item.quantity + 1)} className="w-11 h-11 sm:w-9 sm:h-9 rounded-full border border-border flex items-center justify-center hover:bg-muted"><Plus className="w-4 h-4" /></button>
                           </div>
-                          <div className="text-right min-w-[80px]">
+                          <div className="text-right min-w-[64px] sm:min-w-[80px]">
                             <p className="font-bold">${sf((item.price * item.quantity))}</p>
-                            <button onClick={() => onRemove(item.id, item.restaurantId)} className="text-red-500 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
+                            <button type="button" aria-label={`Remove ${item.name} from cart`} onClick={() => onRemove(item.id, item.restaurantId)} className="inline-flex h-11 w-11 items-center justify-center text-red-500 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
                           </div>
                         </div>
                       ))}
