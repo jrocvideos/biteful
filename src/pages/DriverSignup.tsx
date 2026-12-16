@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Bike, DollarSign, Clock, Shield, ChevronRight, Check } from 'lucide-react';
@@ -12,6 +12,14 @@ export const DriverSignup = () => {
     availability: [] as string[], agreeTerms: false,
   });
   const [submitted, setSubmitted] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [result, setResult] = useState<{ founding_number: number | null; founding_total: number; bonus_per_delivery: number; active?: boolean } | null>(null);
+  const [spots, setSpots] = useState<{ total: number; left: number; bonus_per_delivery: number; priority_seconds: number } | null>(null);
+
+  useEffect(() => {
+    fetch('https://api.boufet.com/api/drivers/founding/spots').then(r => r.ok ? r.json() : null).then(d => d && setSpots(d)).catch(() => {});
+  }, []);
 
   const update = (field: string, value: any) =>
     setForm(prev => ({ ...prev, [field]: value }));
@@ -25,14 +33,22 @@ export const DriverSignup = () => {
     }));
 
   const handleSubmit = async () => {
+    setSending(true); setSubmitError('');
     try {
-      await fetch('https://api.boufet.com/api/driver/apply', {
+      const res = await fetch('https://api.boufet.com/api/driver/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(form),
       });
-    } catch {}
-    setSubmitted(true);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not submit your application.');
+      setResult(data);
+      setSubmitted(true);
+    } catch (e: any) {
+      setSubmitError(`${e.message || 'Could not submit your application.'} Please try again.`);
+    } finally {
+      setSending(false);
+    }
   };
 
   if (submitted) return (
@@ -43,6 +59,14 @@ export const DriverSignup = () => {
           <Check className="w-10 h-10 text-teal-600" />
         </div>
         <h1 className="text-3xl font-bold mb-4">You are on the list!</h1>
+        {result?.founding_number ? (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 mb-6 text-left">
+            <p className="font-bold text-amber-900 text-lg">You're Founding Driver #{result.founding_number} of {result.founding_total} 🎉</p>
+            <p className="text-sm text-amber-800 mt-1">Founding drivers get first pick of new orders and an extra ${Number(result.bonus_per_delivery || 0).toFixed(2)} on every delivery. Sign up in the Boufet Driver app with this same email to keep your spot.</p>
+            {!result.active && <p className="text-sm text-amber-800 mt-2">We're launching with one restaurant and a small team of drivers so everyone gets steady orders. You'll be activated in this order as we add restaurants — we'll email you.</p>}
+          </div>
+        ) : null}
+        {!result?.founding_number && <p className="text-muted-foreground mb-4">The founding spots are full, so you're on our waitlist. We're growing one restaurant at a time and will email you when a spot opens.</p>}
         <p className="text-muted-foreground mb-8">We will review your application and reach out within 24 hours. Welcome to the Boufet driver community.</p>
         <button onClick={() => navigate('/')} className="px-8 py-3 bg-teal-600 text-white rounded-2xl font-bold hover:bg-teal-700 transition-colors">
           Back to Home
@@ -65,18 +89,18 @@ export const DriverSignup = () => {
 
       <div className="bg-teal-700 text-white py-6 px-4">
         <div className="max-w-2xl mx-auto grid grid-cols-3 gap-4 text-center">
-          <div><div className="text-2xl font-bold">$18-25</div><div className="text-teal-200 text-sm">avg/hour</div></div>
+          <div><div className="text-2xl font-bold">{spots ? spots.left : '17'}</div><div className="text-teal-200 text-sm">founding spots left</div></div>
           <div><div className="text-2xl font-bold">100%</div><div className="text-teal-200 text-sm">tips yours</div></div>
-          <div><div className="text-2xl font-bold">Daily</div><div className="text-teal-200 text-sm">payouts</div></div>
+          <div><div className="text-2xl font-bold">+${(spots?.bonus_per_delivery ?? 1).toFixed(2)}</div><div className="text-teal-200 text-sm">founding bonus / delivery</div></div>
         </div>
       </div>
 
       <div className="py-12 px-4 bg-muted/30">
         <div className="max-w-2xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-6">
           {[
-            { icon: DollarSign, title: 'Earn More', desc: 'Higher base pay than competitors. Keep 100% of tips.' },
+            { icon: DollarSign, title: 'Founding 17', desc: 'The first 17 drivers get first pick of every new order and a bonus on every delivery.' },
             { icon: Clock, title: 'Your Schedule', desc: 'Go online when you want. No minimum hours.' },
-            { icon: Shield, title: 'Full Support', desc: '24/7 driver support. Insurance coverage while on delivery.' },
+            { icon: Shield, title: 'Pay You Can See', desc: 'Full pay shown before you accept. You keep 100% of every tip.' },
           ].map((b, i) => (
             <div key={i} className="bg-card rounded-2xl p-6 text-center">
               <div className="w-12 h-12 bg-teal-100 rounded-xl flex items-center justify-center mx-auto mb-4">
@@ -175,11 +199,12 @@ export const DriverSignup = () => {
                   className="px-6 py-4 bg-muted text-foreground rounded-2xl font-bold hover:bg-muted/80 transition-colors">
                   Back
                 </button>
-                <button onClick={handleSubmit} disabled={!form.agreeTerms || !form.license}
+                <button onClick={handleSubmit} disabled={!form.agreeTerms || !form.license || sending}
                   className="flex-1 py-4 bg-teal-600 text-white rounded-2xl font-bold text-lg hover:bg-teal-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-                  Submit Application
+                  {sending ? 'Sending...' : 'Submit Application'}
                 </button>
               </div>
+              {submitError && <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl p-3">{submitError}</p>}
 
               {/* Download App Section */}
               <div className="mt-6 p-5 bg-teal-50 border border-teal-200 rounded-2xl">

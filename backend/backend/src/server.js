@@ -240,6 +240,8 @@ app.post("/api/auth/register", async (req, res) => {
     const user = result.rows[0];
     sendVerificationEmail(user, verifyToken); // don't make sign-up wait for email
     const token = jwt.sign({ id: user.id, email: user.email, role: user.role }, JWT_SECRET, { expiresIn: TOKEN_TTL });
+    // First 17 driver sign-ups become Founding Drivers (priority + bonus); the first few are active, the rest waitlisted.
+    if (user.role === "driver") await claimFoundingSpot(user.email, [first_name, last_name].filter(Boolean).join(" "), "driver_account").catch(() => {});
     res.json({ token, user: { ...user, email_verified: false } });
   } catch (err) {
     console.error("[REGISTER]", err.message);
@@ -739,7 +741,7 @@ async function matchDriver(orderId) {
     );
     const order = orderDetails.rows[0];
     const jobOrder = order ? await loadJobOrder(orderId) : null;
-    if (jobOrder) io.emit("new_job", jobPayloadFor(jobOrder));
+    if (jobOrder) await offerJob(orderId, jobPayloadFor(jobOrder));
       io.emit("order_update", { order_id: orderId, status: "driver_assigned", driver_id: driver.driver_id });
     }
   } catch (err) {
@@ -758,10 +760,16 @@ app.post("/api/orders/:id/driver-accept", driverOnly, async (req, res) => {
     await requireOrderPayRule(pool, order, new Date());
     const driverId = req.user.id;
     if (runtime.appEnv === "production") assertExternalSideEffectAllowed(runtime, { user: { id: driverId } });
+    // Small active pool: waitlisted drivers can't take jobs; during the first-pick window only founding drivers can.
+    const st = await driverStatus(driverId);
+    if (!st.active && req.user.role !== "admin") return res.status(403).json({ error: "You're on the Boufet waitlist. We'll let you know as soon as you're activated.", code: "DRIVER_WAITLISTED" });
+    if (!st.founding_number && order.priority_until && new Date(order.priority_until) > new Date())
+      return res.status(409).json({ error: "Founding drivers get first pick on this job for a few more seconds.", retry_after: Math.ceil((new Date(order.priority_until) - new Date()) / 1000) });
+    const foundingBonus = st.founding_number ? Number(st.bonus || 0) : 0;
     const driverName = req.body.driver_name || req.user.first_name || "Boufet Driver";
     const result = await pool.query(
-      "UPDATE orders SET status = 'driver_assigned', driver_id = $2, driver_name = $3, driver_accepted_at = NOW() WHERE id = $1 AND status NOT IN ('driver_assigned','driver_at_restaurant','picked_up','out_for_delivery','arrived','delivered','cancelled') RETURNING id",
-      [req.params.id, driverId, driverName]
+      "UPDATE orders SET status = 'driver_assigned', driver_id = $2, driver_name = $3, driver_accepted_at = NOW(), driver_incentive_bonus = $4, driver_bonus = $4 WHERE id = $1 AND status NOT IN ('driver_assigned','driver_at_restaurant','picked_up','out_for_delivery','arrived','delivered','cancelled') RETURNING id",
+      [req.params.id, driverId, driverName, foundingBonus]
     );
     if (result.rowCount === 0) {
       return res.status(409).json({ error: "Already taken" });
@@ -1369,6 +1377,911 @@ const startKeepalive = () => {
   return timer;
 };
 
+// ==================== TEAM ROLES + BUSINESS HUB (/biz) ====================
+// Staff pages use normal Boufet accounts. Access is decided by users.role, read fresh from the
+// database on every request, so changing a role in the database takes effect immediately:
+//   give access:   UPDATE users SET role = 'bizdev' WHERE LOWER(email) = 'person@example.com';
+//   remove access: UPDATE users SET role = 'customer' WHERE LOWER(email) = 'person@example.com';
+// Roles: 'admin' (Jose: CTO, CGO, Business Hub), 'cgo' (CGO page), 'bizdev' (Business Hub).
+// Public sign-up can never create these.
+const requireRole = (...roles) => async (req, res, next) => {
+  try {
+    const token = req.headers.authorization?.split(" ")[1];
+    const decoded = jwt.verify(token, JWT_SECRET);
+    const r = await pool.query("SELECT id, email, role, first_name, last_name FROM users WHERE id = $1", [decoded.id]);
+    const user = r.rows[0];
+    if (!user) return res.status(401).json({ error: "Please sign in again." });
+    if (!roles.includes(user.role) && user.role !== "admin") return res.status(403).json({ error: "This account doesn't have access. Ask Jose." });
+    req.user = user;
+    next();
+  } catch (e) {
+    res.status(401).json({ error: "Please sign in again." });
+  }
+};
+
+const BIZ_STATUSES = ["contacted", "meeting_booked", "signed", "declined"];
+const BIZ_FIELDS = { name: "name", ownerName: "owner_name", phone: "phone", email: "email", address: "address",
+  cuisine: "cuisine", status: "status", followUpDate: "follow_up_date", notes: "notes", avgMonthlyOrders: "est_monthly_orders" };
+const bizRow = (r) => ({
+  id: r.id, name: r.name, ownerName: r.owner_name || "", phone: r.phone || "", email: r.email || "",
+  address: r.address || "", cuisine: r.cuisine || "", status: r.status, notes: r.notes || "",
+  followUpDate: r.follow_up_date ? new Date(r.follow_up_date).toISOString().slice(0, 10) : "",
+  avgMonthlyOrders: r.est_monthly_orders || 0,
+  dateAdded: r.created_at ? new Date(r.created_at).toISOString().slice(0, 10) : "",
+  updatedBy: r.updated_by_name || "", updatedAt: r.updated_at,
+});
+const cleanBiz = (body) => {
+  const out = {};
+  for (const [k, col] of Object.entries(BIZ_FIELDS)) {
+    if (!(k in body)) continue;
+    let v = body[k];
+    if (k === "status" && !BIZ_STATUSES.includes(v)) continue;
+    if (k === "avgMonthlyOrders") v = Math.max(0, parseInt(v, 10) || 0);
+    else if (k === "followUpDate") v = /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? v : null;
+    else v = String(v ?? "").slice(0, k === "notes" ? 2000 : 200);
+    out[col] = v;
+  }
+  return out;
+};
+
+const ensureBizTables = async () => {
+  try {
+    await pool.query(`CREATE TABLE IF NOT EXISTS biz_prospects (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_name TEXT, phone TEXT, email TEXT, address TEXT, cuisine TEXT,
+      status TEXT NOT NULL DEFAULT 'contacted', follow_up_date DATE, notes TEXT, est_monthly_orders INTEGER DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_by TEXT, archived BOOLEAN NOT NULL DEFAULT FALSE)`);
+    const n = await pool.query("SELECT COUNT(*)::int AS n FROM biz_prospects");
+    if (n.rows[0].n === 0) {
+      const seed = BIZ_SEED;
+      for (const p of seed) {
+        await pool.query(
+          `INSERT INTO biz_prospects (id, name, owner_name, phone, email, address, cuisine, status, follow_up_date, notes, est_monthly_orders, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (id) DO NOTHING`,
+          [p.id, p.name, p.ownerName, p.phone, p.email, p.address, p.cuisine, p.status, p.followUpDate || null, p.notes, p.avgMonthlyOrders, p.dateAdded]);
+      }
+      console.log(`[BIZ] pipeline seeded with ${seed.length} prospects`);
+    }
+  } catch (err) { console.error("[BIZ] setup failed:", err.message); }
+};
+
+const bizSelect = `SELECT p.*, NULLIF(TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')), '') AS updated_by_name
+                   FROM biz_prospects p LEFT JOIN users u ON u.id::text = p.updated_by`;
+
+// Who is signed in on a staff page (/cto, /cgo, /biz). The page decides what to show; data routes check again.
+app.get("/api/staff/me", requireRole("cgo", "bizdev"), (req, res) => {
+  const u = req.user;
+  res.json({ id: u.id, email: u.email, role: u.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || u.email });
+});
+
+app.get("/api/biz/me", requireRole("bizdev"), (req, res) => {
+  const u = req.user;
+  res.json({ id: u.id, email: u.email, role: u.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || u.email });
+});
+
+app.get("/api/biz/prospects", requireRole("bizdev"), async (req, res) => {
+  try {
+    const r = await pool.query(`${bizSelect} WHERE NOT p.archived ORDER BY p.updated_at DESC`);
+    res.json(r.rows.map(bizRow));
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post("/api/biz/prospects", requireRole("bizdev"), async (req, res) => {
+  try {
+    const f = cleanBiz(req.body || {});
+    if (!f.name || !f.name.trim()) return res.status(400).json({ error: "Restaurant name is required." });
+    const id = uuidv4();
+    const cols = Object.keys(f);
+    await pool.query(
+      `INSERT INTO biz_prospects (id, ${cols.join(", ")}, updated_by) VALUES ($1, ${cols.map((_, i) => `$${i + 2}`).join(", ")}, $${cols.length + 2})`,
+      [id, ...cols.map((c) => f[c]), String(req.user.id)]);
+    const r = await pool.query(`${bizSelect} WHERE p.id = $1`, [id]);
+    res.status(201).json(bizRow(r.rows[0]));
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.patch("/api/biz/prospects/:id", requireRole("bizdev"), async (req, res) => {
+  try {
+    const f = cleanBiz(req.body || {});
+    const cols = Object.keys(f);
+    if (!cols.length) return res.status(400).json({ error: "Nothing to update." });
+    const r0 = await pool.query(
+      `UPDATE biz_prospects SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(", ")}, updated_at = NOW(), updated_by = $${cols.length + 2}
+       WHERE id = $1 AND NOT archived`,
+      [req.params.id, ...cols.map((c) => f[c]), String(req.user.id)]);
+    if (!r0.rowCount) return res.status(404).json({ error: "Not found." });
+    const r = await pool.query(`${bizSelect} WHERE p.id = $1`, [req.params.id]);
+    res.json(bizRow(r.rows[0]));
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Remove = archive (kept for the record; only Jose can restore it in the database).
+app.delete("/api/biz/prospects/:id", requireRole("bizdev"), async (req, res) => {
+  try {
+    const r = await pool.query("UPDATE biz_prospects SET archived = TRUE, updated_at = NOW(), updated_by = $2 WHERE id = $1", [req.params.id, String(req.user.id)]);
+    if (!r.rowCount) return res.status(404).json({ error: "Not found." });
+    res.json({ ok: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Starting pipeline (moved here from the old /biz page so it is no longer published in the website's code).
+const BIZ_SEED = [
+{
+"id": "s1",
+"name": "Papa Johns (UBC)",
+"ownerName": "Franchise Manager",
+"phone": "(604) 000-0001",
+"email": "manager@papajohns.ca",
+"address": "Near UBC, Vancouver",
+"cuisine": "Pizza",
+"status": "signed",
+"followUpDate": "",
+"notes": "SIGNED. First restaurant on platform.",
+"avgMonthlyOrders": 900,
+"dateAdded": "2026-04-01"
+},
+{
+"id": "s2",
+"name": "Smoke2Snack",
+"ownerName": "Store Manager",
+"phone": "(604) 000-0002",
+"email": "info@smoke2snack.com",
+"address": "Olympic Village",
+"cuisine": "Vape & Convenience",
+"status": "signed",
+"followUpDate": "",
+"notes": "SIGNED. Olympic Village.",
+"avgMonthlyOrders": 400,
+"dateAdded": "2026-04-01"
+},
+{
+"id": "m1_1",
+"name": "Provence Marinaside",
+"ownerName": "Marc Dupont",
+"phone": "(604) 681-4144",
+"email": "marc@provence.ca",
+"address": "1177 Marinaside Cr, Yaletown",
+"cuisine": "French",
+"status": "meeting_booked",
+"followUpDate": "2026-05-08",
+"notes": "Very interested. Meeting Tue 2pm.",
+"avgMonthlyOrders": 800,
+"dateAdded": "2026-05-04"
+},
+{
+"id": "m1_2",
+"name": "The Keg Yaletown",
+"ownerName": "Sandra Li",
+"phone": "(604) 685-4388",
+"email": "sandra@kegyaletown.ca",
+"address": "1011 Mainland St, Yaletown",
+"cuisine": "Steakhouse",
+"status": "contacted",
+"followUpDate": "2026-05-07",
+"notes": "Left message. Follow up Wednesday.",
+"avgMonthlyOrders": 1200,
+"dateAdded": "2026-05-04"
+},
+{
+"id": "m1_3",
+"name": "Blue Water Cafe",
+"ownerName": "James Olson",
+"phone": "(604) 688-8078",
+"email": "james@bluewatercafe.net",
+"address": "1095 Hamilton St, Yaletown",
+"cuisine": "Seafood",
+"status": "signed",
+"followUpDate": "",
+"notes": "SIGNED! 20% commission. Live May 10.",
+"avgMonthlyOrders": 950,
+"dateAdded": "2026-05-03"
+},
+{
+"id": "m1_4",
+"name": "Minami Restaurant",
+"ownerName": "Aki Tanaka",
+"phone": "(604) 685-8080",
+"email": "aki@minamirestaurant.com",
+"address": "1118 Mainland St, Yaletown",
+"cuisine": "Japanese",
+"status": "contacted",
+"followUpDate": "2026-05-09",
+"notes": "Owner unavailable. Try again Friday.",
+"avgMonthlyOrders": 700,
+"dateAdded": "2026-05-04"
+},
+{
+"id": "m1_5",
+"name": "Cactus Club Yaletown",
+"ownerName": "GM",
+"phone": "(604) 687-3278",
+"email": "yaletown@cactusclub.ca",
+"address": "1133 Hamilton St, Yaletown",
+"cuisine": "Canadian",
+"status": "contacted",
+"followUpDate": "2026-05-10",
+"notes": "High volume. Speak to GM only.",
+"avgMonthlyOrders": 1500,
+"dateAdded": "2026-05-04"
+},
+{
+"id": "m1_6",
+"name": "Craft Beer Market",
+"ownerName": "Tanya Ross",
+"phone": "(604) 709-2337",
+"email": "tanya@craftbeermarket.ca",
+"address": "85 W 1st Ave, Olympic Village",
+"cuisine": "Pub/American",
+"status": "meeting_booked",
+"followUpDate": "2026-05-06",
+"notes": "GM receptive. Wants comparison sheet.",
+"avgMonthlyOrders": 1100,
+"dateAdded": "2026-05-03"
+},
+{
+"id": "m1_7",
+"name": "Ask For Luigi",
+"ownerName": "Owner",
+"phone": "(604) 428-2544",
+"email": "info@askforluigi.com",
+"address": "305 Alexander St, Vancouver",
+"cuisine": "Italian",
+"status": "contacted",
+"followUpDate": "2026-05-11",
+"notes": "Popular brunch. Walk in Tuesday morning.",
+"avgMonthlyOrders": 600,
+"dateAdded": "2026-05-04"
+},
+{
+"id": "m1_8",
+"name": "Tap & Barrel Olympic",
+"ownerName": "Kevin Park",
+"phone": "(604) 648-2227",
+"email": "kevin@tapandbarrel.ca",
+"address": "1 Athletes Way, Olympic Village",
+"cuisine": "Pub",
+"status": "declined",
+"followUpDate": "",
+"notes": "DoorDash 2-year contract. Revisit Nov 2026.",
+"avgMonthlyOrders": 600,
+"dateAdded": "2026-05-02"
+},
+{
+"id": "m1_9",
+"name": "The Flying Pig Yaletown",
+"ownerName": "Owner",
+"phone": "(604) 569-8800",
+"email": "yaletown@theflyingpig.ca",
+"address": "1168 Hamilton St, Yaletown",
+"cuisine": "Canadian Bistro",
+"status": "contacted",
+"followUpDate": "2026-05-08",
+"notes": "Great brunch volume.",
+"avgMonthlyOrders": 850,
+"dateAdded": "2026-05-04"
+},
+{
+"id": "m1_10",
+"name": "Hawksworth Restaurant",
+"ownerName": "David Hawksworth",
+"phone": "(604) 673-7000",
+"email": "info@hawksworthrestaurant.com",
+"address": "801 W Georgia St, Downtown",
+"cuisine": "Fine Dining",
+"status": "contacted",
+"followUpDate": "2026-05-12",
+"notes": "High-end. Use premium pitch angle.",
+"avgMonthlyOrders": 500,
+"dateAdded": "2026-05-04"
+},
+{
+"id": "m2_1",
+"name": "Miku Restaurant",
+"ownerName": "GM",
+"phone": "(604) 568-3900",
+"email": "info@mikurestaurant.com",
+"address": "200 Granville St, Downtown",
+"cuisine": "Japanese",
+"status": "contacted",
+"followUpDate": "2026-06-01",
+"notes": "High-volume lunch crowd downtown.",
+"avgMonthlyOrders": 900,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m2_2",
+"name": "Gotham Steakhouse",
+"ownerName": "Owner",
+"phone": "(604) 605-8282",
+"email": "info@gothamsteakhouse.com",
+"address": "615 Seymour St, Downtown",
+"cuisine": "Steakhouse",
+"status": "contacted",
+"followUpDate": "2026-06-02",
+"notes": "Downtown power lunch.",
+"avgMonthlyOrders": 800,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m2_3",
+"name": "Bao Bei Chinese Brasserie",
+"ownerName": "Tannis Ling",
+"phone": "(604) 688-0876",
+"email": "info@bao-bei.ca",
+"address": "163 Keefer St, Chinatown",
+"cuisine": "Chinese",
+"status": "contacted",
+"followUpDate": "2026-06-03",
+"notes": "Trendy Chinatown. Very popular weekends.",
+"avgMonthlyOrders": 650,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m2_4",
+"name": "Railtown Cafe",
+"ownerName": "Owner",
+"phone": "(604) 568-8338",
+"email": "info@railtowncafe.ca",
+"address": "397 Railway St, Railtown",
+"cuisine": "Cafe/Brunch",
+"status": "contacted",
+"followUpDate": "2026-06-04",
+"notes": "Walk in before 10am.",
+"avgMonthlyOrders": 450,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m2_5",
+"name": "Ancora Waterfront",
+"ownerName": "GM",
+"phone": "(604) 681-1164",
+"email": "info@ancoradining.com",
+"address": "1600 Howe St, Downtown",
+"cuisine": "Seafood/Peruvian",
+"status": "contacted",
+"followUpDate": "2026-06-05",
+"notes": "Strong dinner volume.",
+"avgMonthlyOrders": 750,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m2_6",
+"name": "Homer St Cafe",
+"ownerName": "Owner",
+"phone": "(604) 428-4299",
+"email": "info@homerst.ca",
+"address": "898 Homer St, Yaletown",
+"cuisine": "Cafe/Brunch",
+"status": "contacted",
+"followUpDate": "2026-06-06",
+"notes": "Familiar with Boufet from area buzz.",
+"avgMonthlyOrders": 500,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m3_1",
+"name": "Sophie's Cosmic Cafe",
+"ownerName": "Owner",
+"phone": "(604) 732-6810",
+"email": "info@sophiescosmic.com",
+"address": "2095 W 4th Ave, Kitsilano",
+"cuisine": "Diner/Brunch",
+"status": "contacted",
+"followUpDate": "2026-07-01",
+"notes": "Kits icon. Very busy weekend brunch.",
+"avgMonthlyOrders": 700,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m3_2",
+"name": "Fable Kitchen",
+"ownerName": "Trevor Bird",
+"phone": "(604) 732-1322",
+"email": "info@fablekitchen.ca",
+"address": "1944 W 4th Ave, Kitsilano",
+"cuisine": "Farm-to-Table",
+"status": "contacted",
+"followUpDate": "2026-07-02",
+"notes": "Chef-driven. Sustainability pitch angle.",
+"avgMonthlyOrders": 600,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m3_3",
+"name": "Suika Snackbar",
+"ownerName": "Owner",
+"phone": "(604) 730-4786",
+"email": "info@suikarestaurant.com",
+"address": "1626 W Broadway, Kitsilano",
+"cuisine": "Japanese Izakaya",
+"status": "contacted",
+"followUpDate": "2026-07-03",
+"notes": "High order volume after 8pm.",
+"avgMonthlyOrders": 800,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m3_4",
+"name": "Naam Restaurant",
+"ownerName": "Owner",
+"phone": "(604) 738-7151",
+"email": "info@thenaam.com",
+"address": "2724 W 4th Ave, Kitsilano",
+"cuisine": "Vegetarian",
+"status": "contacted",
+"followUpDate": "2026-07-04",
+"notes": "Oldest veg restaurant in Vancouver.",
+"avgMonthlyOrders": 500,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m3_5",
+"name": "Sushi Cocoro",
+"ownerName": "Owner",
+"phone": "(604) 731-3333",
+"email": "info@sushicocoro.ca",
+"address": "2232 W 4th Ave, Kitsilano",
+"cuisine": "Japanese",
+"status": "contacted",
+"followUpDate": "2026-07-05",
+"notes": "Neighbourhood sushi staple.",
+"avgMonthlyOrders": 600,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m4_1",
+"name": "Vij's Restaurant",
+"ownerName": "Vikram Vij",
+"phone": "(604) 736-6664",
+"email": "info@vijs.ca",
+"address": "3106 Cambie St, Cambie",
+"cuisine": "Indian",
+"status": "contacted",
+"followUpDate": "2026-08-01",
+"notes": "Vancouver icon. Delivery = pure upside.",
+"avgMonthlyOrders": 900,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m4_2",
+"name": "Tractor Foods Dunbar",
+"ownerName": "Owner",
+"phone": "(604) 222-0330",
+"email": "dunbar@tractorfoods.com",
+"address": "3604 W 4th Ave, Dunbar",
+"cuisine": "Healthy/Bowls",
+"status": "contacted",
+"followUpDate": "2026-08-02",
+"notes": "Good weekday lunch.",
+"avgMonthlyOrders": 480,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m4_3",
+"name": "Browns Socialhouse Dunbar",
+"ownerName": "GM",
+"phone": "(604) 222-2220",
+"email": "dunbar@brownssocialhouse.com",
+"address": "3956 Dunbar St, Dunbar",
+"cuisine": "Pub/Canadian",
+"status": "contacted",
+"followUpDate": "2026-08-03",
+"notes": "Try corporate deal angle.",
+"avgMonthlyOrders": 700,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m4_4",
+"name": "Dunbar Pizzeria",
+"ownerName": "Owner",
+"phone": "(604) 222-0088",
+"email": "info@dunbarpizzeria.ca",
+"address": "3847 Dunbar St, Dunbar",
+"cuisine": "Pizza",
+"status": "contacted",
+"followUpDate": "2026-08-04",
+"notes": "Easy win — delivery is their main channel.",
+"avgMonthlyOrders": 600,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m5_1",
+"name": "Salmon House on the Hill",
+"ownerName": "GM",
+"phone": "(604) 926-3212",
+"email": "info@salmonhouseonthehill.com",
+"address": "2229 Folkestone Way, West Van",
+"cuisine": "Seafood",
+"status": "contacted",
+"followUpDate": "2026-09-01",
+"notes": "North Van landmark.",
+"avgMonthlyOrders": 700,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m5_2",
+"name": "Cactus Club Metrotown",
+"ownerName": "GM",
+"phone": "(604) 435-2220",
+"email": "metrotown@cactusclub.ca",
+"address": "4567 Kingsway, Burnaby",
+"cuisine": "Canadian",
+"status": "contacted",
+"followUpDate": "2026-09-02",
+"notes": "High volume mall-adjacent.",
+"avgMonthlyOrders": 1400,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m5_3",
+"name": "Sushi Garden Burnaby",
+"ownerName": "Owner",
+"phone": "(604) 298-2666",
+"email": "info@sushigarden.ca",
+"address": "3608 E Hastings, Burnaby",
+"cuisine": "Japanese",
+"status": "contacted",
+"followUpDate": "2026-09-03",
+"notes": "Legendary lineups. Delivery huge untapped revenue.",
+"avgMonthlyOrders": 1000,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m5_4",
+"name": "Earls Burnaby",
+"ownerName": "GM",
+"phone": "(604) 433-2750",
+"email": "burnaby@earls.ca",
+"address": "4413 Kingsway, Burnaby",
+"cuisine": "Canadian",
+"status": "contacted",
+"followUpDate": "2026-09-04",
+"notes": "Strong all-day volume.",
+"avgMonthlyOrders": 1200,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m6_1",
+"name": "Dinesty Dumpling House",
+"ownerName": "Owner",
+"phone": "(604) 278-2868",
+"email": "info@dinesty.ca",
+"address": "8171 Ackroyd Rd, Richmond",
+"cuisine": "Chinese/Taiwanese",
+"status": "contacted",
+"followUpDate": "2026-10-01",
+"notes": "Always packed. Have Mandarin materials ready.",
+"avgMonthlyOrders": 1200,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m6_2",
+"name": "Sea Harbour Seafood",
+"ownerName": "Owner",
+"phone": "(604) 232-0816",
+"email": "info@seaharbour.com",
+"address": "3711 No 3 Rd, Richmond",
+"cuisine": "Chinese Seafood",
+"status": "contacted",
+"followUpDate": "2026-10-02",
+"notes": "Premium dim sum. Very high ticket orders.",
+"avgMonthlyOrders": 900,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m6_3",
+"name": "Kirin Restaurant Richmond",
+"ownerName": "Owner",
+"phone": "(604) 303-8833",
+"email": "info@kirinrestaurant.com",
+"address": "7900 Westminster Hwy, Richmond",
+"cuisine": "Chinese",
+"status": "contacted",
+"followUpDate": "2026-10-03",
+"notes": "Good corporate lunch.",
+"avgMonthlyOrders": 800,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m6_4",
+"name": "Cactus Club Surrey",
+"ownerName": "GM",
+"phone": "(604) 582-3278",
+"email": "surrey@cactusclub.ca",
+"address": "10268 King George Blvd, Surrey",
+"cuisine": "Canadian",
+"status": "contacted",
+"followUpDate": "2026-10-04",
+"notes": "High volume Surrey location.",
+"avgMonthlyOrders": 1300,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "m6_5",
+"name": "Browns Socialhouse Surrey",
+"ownerName": "GM",
+"phone": "(604) 503-9990",
+"email": "surrey@brownssocialhouse.com",
+"address": "7550 120 St, Surrey",
+"cuisine": "Pub/Canadian",
+"status": "contacted",
+"followUpDate": "2026-10-05",
+"notes": "Good Surrey suburban volume.",
+"avgMonthlyOrders": 750,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "lat1",
+"name": "La Taqueria Pinche Taco",
+"ownerName": "Owner",
+"phone": "(604) 568-4406",
+"email": "info@lataqueria.ca",
+"address": "322 W Hastings St, Downtown",
+"cuisine": "Mexican",
+"status": "contacted",
+"followUpDate": "2026-05-15",
+"notes": "Best tacos in Vancouver. Walk in before noon.",
+"avgMonthlyOrders": 750,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "lat2",
+"name": "Tacofino",
+"ownerName": "Owner",
+"phone": "(604) 899-1070",
+"email": "info@tacofino.com",
+"address": "2327 E Hastings St, Vancouver",
+"cuisine": "Mexican/Surf",
+"status": "contacted",
+"followUpDate": "2026-05-17",
+"notes": "Popular chain. Approach corporate for multi-location deal.",
+"avgMonthlyOrders": 900,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "lat3",
+"name": "El Camino",
+"ownerName": "Owner",
+"phone": "(604) 709-0072",
+"email": "info@elcaminovancouver.com",
+"address": "3250 Main St, Main Street",
+"cuisine": "Latin American",
+"status": "contacted",
+"followUpDate": "2026-05-19",
+"notes": "Trendy Latin spot on Main St.",
+"avgMonthlyOrders": 650,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "lat4",
+"name": "Chipotle Vancouver",
+"ownerName": "GM",
+"phone": "(604) 620-0090",
+"email": "vancouver@chipotle.com",
+"address": "1032 Alberni St, Downtown",
+"cuisine": "Mexican",
+"status": "contacted",
+"followUpDate": "2026-05-18",
+"notes": "High volume. Pitch exclusivity window vs competitors.",
+"avgMonthlyOrders": 1400,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "pet1",
+"name": "Global Pet Foods Yaletown",
+"ownerName": "Owner",
+"phone": "(604) 669-5551",
+"email": "yaletown@globalpetfoods.com",
+"address": "1095 Homer St, Yaletown",
+"cuisine": "Pet Store",
+"status": "contacted",
+"followUpDate": "2026-05-22",
+"notes": "Dog owners in Yaletown = high disposable income. Same-day delivery pitch.",
+"avgMonthlyOrders": 400,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "pet2",
+"name": "Tisol Pet Nutrition",
+"ownerName": "Owner",
+"phone": "(604) 875-8801",
+"email": "info@tisol.ca",
+"address": "2476 Kingsway, Vancouver",
+"cuisine": "Pet Store",
+"status": "contacted",
+"followUpDate": "2026-05-23",
+"notes": "Local chain. Go for multi-store deal.",
+"avgMonthlyOrders": 500,
+"dateAdded": "2026-05-05"
+},
+{
+"id": "pet3",
+"name": "Pet Valu Olympic Village",
+"ownerName": "Manager",
+"phone": "(604) 879-0044",
+"email": "olympicvillage@petvalu.com",
+"address": "180 W 2nd Ave, Olympic Village",
+"cuisine": "Pet Store",
+"status": "contacted",
+"followUpDate": "2026-05-25",
+"notes": "Right in our core zone. Olympic Village has tons of dog owners.",
+"avgMonthlyOrders": 450,
+"dateAdded": "2026-05-05"
+}
+];
+
+// ==================== FOUNDING DRIVERS (first 17) ====================
+// The first 17 drivers to sign up (driver application on boufet.com/driver/signup, or a driver
+// account in the driver app — whichever comes first for that email) become Founding Drivers #1–#17.
+// They get (1) first pick of every new job for a short window and (2) a bonus on every delivery.
+// The window and the bonus are per-province settings in pricing_regions.settings.driver:
+//   founding_priority_seconds (default 30), founding_bonus_per_delivery (default $1.00).
+// Free a spot (e.g. a test signup):  DELETE FROM founding_drivers WHERE LOWER(email) = 'x@y.com';
+//
+// START SMALL (no flooding): only the first N founding drivers are ACTIVE and receive jobs; everyone
+// else is on the waitlist and is activated in sign-up order as Boufet adds restaurants.
+//   N = pricing_regions.settings.driver.active_driver_cap (default 3). Raise it when you add restaurants.
+//   Activate one person early:  UPDATE users SET driver_active = TRUE  WHERE LOWER(email) = 'x@y.com';
+//   Pause one person:           UPDATE users SET driver_active = FALSE WHERE LOWER(email) = 'x@y.com';
+const FOUNDING_DRIVER_SLOTS = 17;
+const FOUNDING_DEFAULTS = { priority_seconds: 30, bonus: 1.0, active_cap: 3 };
+
+async function ensureFoundingTables() {  // function declaration: also called from startup code above
+  try {
+    await pool.query(`CREATE TABLE IF NOT EXISTS founding_drivers (
+      number INTEGER PRIMARY KEY CHECK (number BETWEEN 1 AND 100), email TEXT NOT NULL UNIQUE,
+      name TEXT, source TEXT, assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS driver_applications (
+      id TEXT PRIMARY KEY, first_name TEXT, last_name TEXT, email TEXT NOT NULL, phone TEXT, vehicle TEXT,
+      licence_last4 TEXT, city TEXT, availability JSONB, status TEXT NOT NULL DEFAULT 'pending',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+    await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_bonus NUMERIC DEFAULT 0");
+    await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS offered_at TIMESTAMPTZ");
+    await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS priority_until TIMESTAMPTZ");
+    await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS driver_active BOOLEAN"); // NULL = follow the cap
+  } catch (err) { console.error("[FOUNDING] setup failed:", err.message); }
+}
+
+// Returns the founding number for this email (existing or newly assigned), or null if all are taken.
+const claimFoundingSpot = async (email, name, source) => {
+  const e = String(email || "").trim().toLowerCase();
+  if (!EMAIL_RE.test(e)) return null;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(1717)");
+    const have = await client.query("SELECT number FROM founding_drivers WHERE LOWER(email) = $1", [e]);
+    if (have.rows[0]) { await client.query("COMMIT"); return have.rows[0].number; }
+    const used = await client.query("SELECT number FROM founding_drivers ORDER BY number");
+    const taken = new Set(used.rows.map((r) => r.number));
+    let next = null;
+    for (let n = 1; n <= FOUNDING_DRIVER_SLOTS; n++) if (!taken.has(n)) { next = n; break; }
+    if (next) await client.query("INSERT INTO founding_drivers (number, email, name, source) VALUES ($1, $2, $3, $4)", [next, e, name || null, source]);
+    await client.query("COMMIT");
+    if (next) console.log(`[FOUNDING] #${next} → ${e} (${source})`);
+    return next;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("[FOUNDING] claim failed:", err.message);
+    return null;
+  } finally { client.release(); }
+};
+const foundingNumberForUser = async (userId) => {
+  const r = await pool.query(
+    "SELECT f.number FROM founding_drivers f JOIN users u ON LOWER(u.email) = LOWER(f.email) WHERE u.id::text = $1", [String(userId)]);
+  return r.rows[0]?.number || null;
+};
+const foundingSettings = async (province = "BC") => {
+  const region = await getRegion(province).catch(() => null);
+  const d = region?.settings?.driver || {};
+  return {
+    priority_seconds: Number(d.founding_priority_seconds ?? FOUNDING_DEFAULTS.priority_seconds),
+    bonus: Number(d.founding_bonus_per_delivery ?? FOUNDING_DEFAULTS.bonus),
+    active_cap: Number(d.active_driver_cap ?? FOUNDING_DEFAULTS.active_cap),
+  };
+};
+
+// Is this driver allowed to receive and accept jobs right now?
+const driverStatus = async (userId) => {
+  const fs = await foundingSettings();
+  const r = await pool.query(
+    `SELECT u.driver_active, f.number FROM users u LEFT JOIN founding_drivers f ON LOWER(f.email) = LOWER(u.email) WHERE u.id::text = $1`,
+    [String(userId)]);
+  const row = r.rows[0] || {};
+  const n = row.number || null;
+  const active = row.driver_active === true ? true : row.driver_active === false ? false : !!(n && n <= fs.active_cap);
+  return { active, founding_number: n, active_cap: fs.active_cap, bonus: fs.bonus, priority_seconds: fs.priority_seconds };
+};
+
+app.get("/api/drivers/founding/spots", async (req, res) => {
+  try {
+    const r = await pool.query("SELECT COUNT(*)::int AS n FROM founding_drivers WHERE number <= $1", [FOUNDING_DRIVER_SLOTS]);
+    const fs = await foundingSettings();
+    res.json({ total: FOUNDING_DRIVER_SLOTS, taken: r.rows[0].n, left: Math.max(0, FOUNDING_DRIVER_SLOTS - r.rows[0].n), bonus_per_delivery: fs.bonus, priority_seconds: fs.priority_seconds, active_cap: fs.active_cap });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.get("/api/drivers/me/founding", auth, async (req, res) => {
+  try {
+    const st = await driverStatus(req.user.id);
+    const n = st.founding_number;
+    res.json({ founding_number: n, total: FOUNDING_DRIVER_SLOTS, active: st.active, active_cap: st.active_cap,
+      bonus_per_delivery: n ? st.bonus : 0, priority_seconds: n ? st.priority_seconds : 0 });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Driver application from boufet.com/driver/signup (this route was missing: applications were lost).
+app.post("/api/driver/apply", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const email = String(b.email || "").trim().toLowerCase();
+    const first = String(b.firstName || "").trim().slice(0, 80), last = String(b.lastName || "").trim().slice(0, 80);
+    if (!first || !EMAIL_RE.test(email)) return res.status(400).json({ error: "Please enter your name and a valid email." });
+    const licence = String(b.license || "").replace(/\s/g, "");
+    await pool.query(
+      `INSERT INTO driver_applications (id, first_name, last_name, email, phone, vehicle, licence_last4, city, availability)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [uuidv4(), first, last, email, String(b.phone || "").slice(0, 40), String(b.vehicle || "").slice(0, 40),
+       licence ? licence.slice(-4) : null, String(b.city || "").slice(0, 80), JSON.stringify(Array.isArray(b.availability) ? b.availability.slice(0, 20) : [])]);
+    const number = await claimFoundingSpot(email, `${first} ${last}`.trim(), "application");
+    const fs = await foundingSettings();
+    const activeNow = !!(number && number <= fs.active_cap);
+    sendEmail({
+      to: process.env.OPS_EMAIL || "friendlyconcierge@protonmail.com",
+      subject: `New driver application: ${first} ${last}${number ? ` — Founding Driver #${number}` : ""} (${activeNow ? "ACTIVE" : "waitlist"})`,
+      html: `<h2>New Boufet driver application</h2>
+        <p><b>${escapeHtml(first)} ${escapeHtml(last)}</b>${number ? ` — <b>Founding Driver #${number} of ${FOUNDING_DRIVER_SLOTS}</b>` : ""}</p>
+        <p>Email: ${escapeHtml(email)}<br>Phone: ${escapeHtml(b.phone || "")}<br>Vehicle: ${escapeHtml(b.vehicle || "")}<br>City: ${escapeHtml(b.city || "")}<br>
+        Availability: ${escapeHtml((Array.isArray(b.availability) ? b.availability : []).join(", "))}<br>Licence on file: ${licence ? "yes (last 4 kept)" : "no"}</p>`,
+      text: `New driver application: ${first} ${last} <${email}> ${b.phone || ""}${number ? ` — Founding Driver #${number}` : ""}`,
+    }).catch((err) => console.error("[DRIVER APPLY] email failed:", err.message));
+    res.json({ success: true, founding_number: number, founding_total: FOUNDING_DRIVER_SLOTS, bonus_per_delivery: number ? fs.bonus : 0, active: activeNow, active_cap: fs.active_cap });
+  } catch (err) {
+    console.error("[DRIVER APPLY]", err.message);
+    res.status(500).json({ error: "Could not submit your application. Please try again." });
+  }
+});
+
+// Offer a ready job (no flooding): only ACTIVE drivers get offers; founding drivers among them see it
+// first for a short window and see their bonus. Waitlisted drivers never get offers.
+const offerJob = async (orderId, payload) => {
+  activeOrders.set(orderId, payload);
+  const fs = await foundingSettings(payload.province || "BC");
+  const online = [...onlineDrivers.values()].filter((d) => d.driver_id && d.socket);
+  if (!online.length) {
+    await pool.query("UPDATE orders SET offered_at = NOW(), priority_until = NULL WHERE id = $1", [orderId]).catch(() => {});
+    console.log(`[DISPATCH] ${orderId}: no drivers online`);
+    return 0;
+  }
+  const r = await pool.query(
+    `SELECT u.id::text AS id, f.number, u.driver_active FROM users u LEFT JOIN founding_drivers f ON LOWER(f.email) = LOWER(u.email)
+     WHERE u.id::text = ANY($1)`, [online.map((d) => String(d.driver_id))]).catch(() => ({ rows: [] }));
+  const info = new Map(r.rows.map((x) => [x.id, x]));
+  const isActive = (id) => { const x = info.get(String(id)); if (!x) return false; if (x.driver_active === true) return true; if (x.driver_active === false) return false; return !!(x.number && x.number <= fs.active_cap); };
+  const isFounding = (id) => !!info.get(String(id))?.number;
+  const eligible = online.filter((d) => isActive(d.driver_id));
+  const firsts = fs.priority_seconds > 0 ? eligible.filter((d) => isFounding(d.driver_id)) : [];
+  const rest = eligible.filter((d) => !firsts.includes(d));
+  const bonusPayload = { ...payload, founding_bonus: fs.bonus, total_pay: Math.round((Number(payload.total_pay || 0) + fs.bonus) * 100) / 100 };
+  const sendTo = (d) => d.socket.emit("new_job", isFounding(d.driver_id) ? bonusPayload : payload);
+  console.log(`[DISPATCH] ${orderId}: ${eligible.length} active of ${online.length} online (${firsts.length} founding first)`);
+  if (!firsts.length) {
+    await pool.query("UPDATE orders SET offered_at = NOW(), priority_until = NULL WHERE id = $1", [orderId]).catch(() => {});
+    rest.forEach(sendTo);
+    return eligible.length;
+  }
+  await pool.query(`UPDATE orders SET offered_at = NOW(), priority_until = NOW() + ($2 || ' seconds')::interval WHERE id = $1`, [orderId, String(fs.priority_seconds)]).catch(() => {});
+  firsts.forEach((d) => d.socket.emit("new_job", { ...bonusPayload, priority: true }));
+  if (rest.length) setTimeout(async () => {
+    try {
+      const o = (await pool.query("SELECT status, driver_id FROM orders WHERE id = $1", [orderId])).rows[0];
+      if (!o || o.driver_id || !["ready", "ready_for_pickup"].includes(o.status)) return;
+      rest.forEach((d) => d.socket.connected && sendTo(d));
+    } catch (err) { console.error("[DISPATCH] open-to-all failed:", err.message); }
+  }, fs.priority_seconds * 1000);
+  return eligible.length;
+};
+
 // ==================== IVRS ====================
 initIvrs(app);
 
@@ -1623,20 +2536,19 @@ app.post('/api/orders/:id/ready-for-pickup', async (req, res) => {
     io.emit('order_update', { order_id: orderId, status: 'ready', message: 'Ready for Pickup' });
 
     let driverOfferSuppressed = false;
+    let offeredTo = 0;
     if (order.order_type === 'delivery' || !order.order_type) {
       if (runtime.externalSideEffects) {
         assertExternalSideEffectAllowed(runtime, { user: { id: order.customer_id } });
         const jobPayload = jobPayloadFor((await loadJobOrder(orderId)) || order);
-        activeOrders.set(orderId, jobPayload);
-        io.to('drivers_online').emit('new_job', jobPayload);
-        console.log('Emitted new_job for ' + orderId + ' to ' + onlineDrivers.size + ' drivers');
+        offeredTo = await offerJob(orderId, jobPayload);
       } else {
         driverOfferSuppressed = true;
         console.log(`[DRIVER OFFER SUPPRESSED] ${runtime.appEnv} order ${orderId}`);
       }
     }
 
-    res.json({ success: true, status: 'ready', drivers_notified: driverOfferSuppressed ? 0 : onlineDrivers.size, driver_offer_suppressed: driverOfferSuppressed });
+    res.json({ success: true, status: 'ready', drivers_notified: driverOfferSuppressed ? 0 : offeredTo, driver_offer_suppressed: driverOfferSuppressed });
   } catch (err) {
     console.error('ready-for-pickup error:', err);
     res.status(err.status || 500).json({ error: err.message, code: err.code });
@@ -2234,6 +3146,8 @@ runStartupSafely({
     await createDriverShiftsTable();
     await ensureUserVerificationColumns();
     await createMessagesTable();
+    await ensureFoundingTables();
+    await ensureBizTables();
   },
   backfill: fixDriverTipShare,
   listen: () => new Promise((resolve, reject) => {

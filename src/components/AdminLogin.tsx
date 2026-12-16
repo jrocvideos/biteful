@@ -30,6 +30,7 @@ export function AdminLogin({ title, subtitle, accent = 'teal', onLogin }: {
   const [pass, setPass] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [resetMsg, setResetMsg] = useState('');
   const btn = accent === 'orange' ? 'bg-orange-600 hover:bg-orange-500' : 'bg-teal-600 hover:bg-teal-500';
   const badge = accent === 'orange' ? 'bg-orange-600' : 'bg-teal-600';
 
@@ -53,6 +54,18 @@ export function AdminLogin({ title, subtitle, accent = 'teal', onLogin }: {
     }
   };
 
+  // Forgot password: the server emails a one-hour reset link (it answers the same way for unknown emails).
+  const forgot = async () => {
+    setErr(''); setResetMsg('');
+    if (!email.trim()) { setErr('Type your email above first, then tap "Forgot password?".'); return; }
+    try {
+      await fetch(`${API}/api/auth/forgot-password`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email.trim() }) });
+      setResetMsg('If that email has a Boufet account, a reset link is on its way. Check your inbox (and spam).');
+    } catch {
+      setErr('Could not reach the server. Check your connection.');
+    }
+  };
+
   return (
     <div className="min-h-screen bg-gray-950 text-white flex items-center justify-center px-4">
       <div className="w-full max-w-sm">
@@ -72,7 +85,11 @@ export function AdminLogin({ title, subtitle, accent = 'teal', onLogin }: {
             <input type="password" autoComplete="current-password" value={pass} onChange={e => setPass(e.target.value)} placeholder="Your Boufet password"
               className="w-full px-4 py-3 bg-gray-800 border border-gray-700 rounded-xl text-white text-base focus:outline-none focus:ring-2 focus:ring-teal-500/50" />
           </div>
+          <div className="text-right -mt-2">
+            <button type="button" onClick={forgot} className="text-xs text-gray-400 hover:text-white underline">Forgot password?</button>
+          </div>
           {err && <p className="text-sm text-red-400">{err}</p>}
+          {resetMsg && <p className="text-sm text-teal-400">{resetMsg}</p>}
           <button type="submit" disabled={busy || !email || !pass} className={`w-full py-3 rounded-xl font-bold disabled:opacity-50 ${btn}`}>
             {busy ? 'Signing in…' : 'Sign in'}
           </button>
