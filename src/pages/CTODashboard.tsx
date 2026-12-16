@@ -1,5 +1,6 @@
 import { io } from 'socket.io-client';
 import { AdminLogin, hasAdminToken, signOutAdmin } from '../components/AdminLogin';
+import { BizActivityPanel } from '../components/BizActivityPanel';
 import { useState, useEffect, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import {
@@ -159,7 +160,7 @@ export const CTODashboard = () => {
   const [authed, setAuthed] = useState(hasAdminToken());
   const live = useCtoData(authed);
   const st = live.stats;
-  const [tab, setTab] = useState<'overview'|'technical'|'backlog'|'team'|'drivers'>('overview');
+  const [tab, setTab] = useState<'overview'|'technical'|'backlog'|'team'|'drivers'|'biz'>('overview');
   const [todos, setTodos] = useState(backlog);
   const [filter, setFilter] = useState<'all'|'critical'|'high'|'medium'|'low'>('all');
   const chartData = (() => {
@@ -183,6 +184,7 @@ export const CTODashboard = () => {
     { id: 'backlog', label: 'Dev Backlog', icon: Code },
     { id: 'team', label: 'Team', icon: Users },
     { id: 'drivers', label: 'Drivers', icon: Bike },
+    { id: 'biz', label: 'Biz Hub', icon: BarChart2 },
   ];
 
   return (
@@ -216,6 +218,7 @@ export const CTODashboard = () => {
         </div>
 
         {/* OVERVIEW */}
+        {tab==='biz' && <motion.div initial={{opacity:0,y:10}} animate={{opacity:1,y:0}}><BizActivityPanel /></motion.div>}
         {tab==='overview' && <motion.div initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} className="space-y-6">
           {/* KPI row */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

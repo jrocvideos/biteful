@@ -90,6 +90,17 @@ if (o2.b?.order_id) {
 // Team pages + password reset
 const bizz = await call("GET", "/api/biz/prospects", null, admin.token);
 ok("Business Hub pipeline served by the API (43 prospects)", bizz.s === 200 && Array.isArray(bizz.b) && bizz.b.length === 43, `${bizz.s} ${Array.isArray(bizz.b) ? bizz.b.length : bizz.b?.error}`);
+if (Array.isArray(bizz.b) && bizz.b[0]) {
+  const target = bizz.b[0];
+  const up = await call("PATCH", `/api/biz/prospects/${target.id}`, { status: "meeting_booked", notes: `smoke ${run}` }, admin.token);
+  const act = await call("GET", "/api/biz/activity?limit=5", null, admin.token);
+  const hit = Array.isArray(act.b) && act.b.find((x) => x.prospect_id === target.id && x.action === "updated");
+  ok("Business Hub change shows on CTO/CGO activity with who and what", up.s === 200 && !!hit && hit.actor_email === process.env.STAGING_ADMIN_EMAIL && hit.changes?.status?.to === "meeting_booked", hit ? JSON.stringify(hit.changes).slice(0, 120) : `${act.s}`);
+  const ov = await call("GET", "/api/biz/overview", null, admin.token);
+  ok("Business Hub overview for CTO/CGO", ov.s === 200 && ov.b?.total === 43 && (ov.b?.by_status?.meeting_booked || 0) >= 1, JSON.stringify(ov.b?.by_status));
+  const custAct = await call("GET", "/api/biz/activity", null, cust.token);
+  ok("Activity history is not visible to other accounts", custAct.s === 403);
+}
 const denied = await call("GET", "/api/biz/prospects", null, cust.token);
 ok("Customers can't open the Business Hub", denied.s === 403);
 const fp = await call("POST", "/api/auth/forgot-password", { email: drivers[0].email });

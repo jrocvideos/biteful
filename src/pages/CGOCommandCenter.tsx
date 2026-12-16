@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { AdminGate } from '../components/AdminLogin';
+import { BizActivityPanel } from '../components/BizActivityPanel';
 import { io, Socket } from 'socket.io-client';
 import {
   TrendingUp, Users, DollarSign, ShoppingBag, 
@@ -123,7 +124,7 @@ function CGOInner() {
   const [connected, setConnected] = useState(false);
   const [timeRange, setTimeRange] = useState<'today' | 'week' | 'month'>('today');
   const [selectedRestaurant, setSelectedRestaurant] = useState<string>('all');
-  const [activeTab, setActiveTab] = useState<'overview' | 'orders' | 'restaurants' | 'growth' | 'marketing'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'orders' | 'restaurants' | 'growth' | 'marketing' | 'biz'>('overview');
   const [loading, setLoading] = useState(true);
   const [restaurantNames, setRestaurantNames] = useState<Record<string, string>>({});
 
@@ -394,7 +395,7 @@ function CGOInner() {
             </span>
           </div>
           <nav className="hidden md:flex items-center gap-1">
-            {(['overview', 'orders', 'restaurants', 'growth', 'marketing'] as const).map(tab => (
+            {(['overview', 'orders', 'restaurants', 'growth', 'marketing', 'biz'] as const).map(tab => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab)}
@@ -456,7 +457,7 @@ function CGOInner() {
         </div>
         {/* Mobile tabs: the desktop nav is hidden on small screens */}
         <nav className="md:hidden w-full -mx-1 flex gap-1 overflow-x-auto">
-          {(['overview', 'orders', 'restaurants', 'growth', 'marketing'] as const).map(tab => (
+          {(['overview', 'orders', 'restaurants', 'growth', 'marketing', 'biz'] as const).map(tab => (
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
@@ -473,6 +474,9 @@ function CGOInner() {
       </div>
 
       {/* ─── OVERVIEW TAB ─── */}
+      {activeTab === 'biz' && (
+        <div className="px-4 md:px-6 py-4"><BizActivityPanel accent="orange" /></div>
+      )}
       {activeTab === 'overview' && (
         <div className="p-4 max-w-7xl mx-auto space-y-4">
           {/* KPI Cards */}

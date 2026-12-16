@@ -1431,6 +1431,14 @@ const ensureBizTables = async () => {
       status TEXT NOT NULL DEFAULT 'contacted', follow_up_date DATE, notes TEXT, est_monthly_orders INTEGER DEFAULT 0,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_by TEXT, archived BOOLEAN NOT NULL DEFAULT FALSE)`);
+    // Every change on the Business Hub is recorded here and shown on the CTO and CGO pages. Insert-only.
+    await pool.query(`CREATE TABLE IF NOT EXISTS biz_activity (
+      id BIGSERIAL PRIMARY KEY, prospect_id TEXT NOT NULL, prospect_name TEXT, action TEXT NOT NULL,
+      changes JSONB, actor_id TEXT, actor_name TEXT, actor_email TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+    await pool.query(`CREATE OR REPLACE FUNCTION biz_activity_no_edit() RETURNS trigger AS $$
+      BEGIN RAISE EXCEPTION 'Business Hub activity history cannot be changed or deleted.'; END; $$ LANGUAGE plpgsql`);
+    await pool.query("DROP TRIGGER IF EXISTS trg_biz_activity_no_edit ON biz_activity");
+    await pool.query("CREATE TRIGGER trg_biz_activity_no_edit BEFORE UPDATE OR DELETE ON biz_activity FOR EACH ROW EXECUTE FUNCTION biz_activity_no_edit()");
     // Team roles need to be allowed by the users table. Older databases only allow the original four roles.
     const rc = await pool.query(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'users_role_check' AND conrelid = 'users'::regclass`);
     if (rc.rows[0] && !/bizdev/.test(rc.rows[0].def)) {
@@ -1455,10 +1463,46 @@ const ensureBizTables = async () => {
 const bizSelect = `SELECT p.*, NULLIF(TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')), '') AS updated_by_name
                    FROM biz_prospects p LEFT JOIN users u ON u.id::text = p.updated_by`;
 
+const logBiz = (user, prospect, action, changes = null) => pool.query(
+  `INSERT INTO biz_activity (prospect_id, prospect_name, action, changes, actor_id, actor_name, actor_email) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+  [String(prospect.id), prospect.name || null, action, changes ? JSON.stringify(changes) : null, String(user.id),
+   [user.first_name, user.last_name].filter(Boolean).join(" ") || null, user.email || null])
+  .catch((e) => console.error("[BIZ] activity log failed:", e.message));
+const bizDiff = (before, after, cols) => {
+  const out = {};
+  for (const c of cols) {
+    const a = before[c] instanceof Date ? before[c].toISOString().slice(0, 10) : before[c];
+    const b = after[c] instanceof Date ? after[c].toISOString().slice(0, 10) : after[c];
+    if (String(a ?? "") !== String(b ?? "")) out[c] = { from: a ?? null, to: b ?? null };
+  }
+  return out;
+};
+
 // Who is signed in on a staff page (/cto, /cgo, /biz). The page decides what to show; data routes check again.
 app.get("/api/staff/me", requireRole("cgo", "bizdev"), (req, res) => {
   const u = req.user;
   res.json({ id: u.id, email: u.email, role: u.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || u.email });
+});
+
+// CTO and CGO: read-only view of everything on the Business Hub (bizdev accounts can't see this).
+app.get("/api/biz/activity", requireRole("cgo"), async (req, res) => {
+  try {
+    const limit = Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 100));
+    const r = await pool.query("SELECT id, prospect_id, prospect_name, action, changes, actor_name, actor_email, created_at FROM biz_activity ORDER BY created_at DESC, id DESC LIMIT $1", [limit]);
+    res.json(r.rows);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+app.get("/api/biz/overview", requireRole("cgo"), async (req, res) => {
+  try {
+    const st = await pool.query("SELECT status, COUNT(*)::int AS n FROM biz_prospects WHERE NOT archived GROUP BY status");
+    const by_status = Object.fromEntries(st.rows.map((x) => [x.status, x.n]));
+    const people = await pool.query(`SELECT COALESCE(actor_name, actor_email) AS name, actor_email AS email,
+        COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '7 days')::int AS changes_7d,
+        COUNT(*) FILTER (WHERE changes->'status'->>'to' = 'signed')::int AS signed, MAX(created_at) AS last_active
+      FROM biz_activity GROUP BY 1, 2 ORDER BY last_active DESC NULLS LAST LIMIT 20`);
+    const overdue = await pool.query("SELECT COUNT(*)::int AS n FROM biz_prospects WHERE NOT archived AND status IN ('contacted','meeting_booked') AND follow_up_date < CURRENT_DATE");
+    res.json({ total: st.rows.reduce((a, x) => a + x.n, 0), by_status, by_person: people.rows, follow_ups_overdue: overdue.rows[0].n });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 app.get("/api/biz/me", requireRole("bizdev"), (req, res) => {
@@ -1483,6 +1527,7 @@ app.post("/api/biz/prospects", requireRole("bizdev"), async (req, res) => {
       `INSERT INTO biz_prospects (id, ${cols.join(", ")}, updated_by) VALUES ($1, ${cols.map((_, i) => `$${i + 2}`).join(", ")}, $${cols.length + 2})`,
       [id, ...cols.map((c) => f[c]), String(req.user.id)]);
     const r = await pool.query(`${bizSelect} WHERE p.id = $1`, [id]);
+    await logBiz(req.user, r.rows[0], "created", Object.fromEntries(cols.map((c) => [c, { from: null, to: f[c] }])));
     res.status(201).json(bizRow(r.rows[0]));
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -1492,12 +1537,15 @@ app.patch("/api/biz/prospects/:id", requireRole("bizdev"), async (req, res) => {
     const f = cleanBiz(req.body || {});
     const cols = Object.keys(f);
     if (!cols.length) return res.status(400).json({ error: "Nothing to update." });
+    const before = (await pool.query("SELECT * FROM biz_prospects WHERE id = $1", [req.params.id])).rows[0];
     const r0 = await pool.query(
       `UPDATE biz_prospects SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(", ")}, updated_at = NOW(), updated_by = $${cols.length + 2}
        WHERE id = $1 AND NOT archived`,
       [req.params.id, ...cols.map((c) => f[c]), String(req.user.id)]);
     if (!r0.rowCount) return res.status(404).json({ error: "Not found." });
     const r = await pool.query(`${bizSelect} WHERE p.id = $1`, [req.params.id]);
+    const changes = bizDiff(before || {}, r.rows[0], cols);
+    if (Object.keys(changes).length) await logBiz(req.user, r.rows[0], "updated", changes);
     res.json(bizRow(r.rows[0]));
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -1505,8 +1553,9 @@ app.patch("/api/biz/prospects/:id", requireRole("bizdev"), async (req, res) => {
 // Remove = archive (kept for the record; only Jose can restore it in the database).
 app.delete("/api/biz/prospects/:id", requireRole("bizdev"), async (req, res) => {
   try {
-    const r = await pool.query("UPDATE biz_prospects SET archived = TRUE, updated_at = NOW(), updated_by = $2 WHERE id = $1", [req.params.id, String(req.user.id)]);
+    const r = await pool.query("UPDATE biz_prospects SET archived = TRUE, updated_at = NOW(), updated_by = $2 WHERE id = $1 AND NOT archived RETURNING id, name", [req.params.id, String(req.user.id)]);
     if (!r.rowCount) return res.status(404).json({ error: "Not found." });
+    await logBiz(req.user, r.rows[0], "archived");
     res.json({ ok: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
