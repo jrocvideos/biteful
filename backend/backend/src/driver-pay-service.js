@@ -34,6 +34,7 @@ export async function settleDriverOrder(pool, {
   distanceUnit,
   transportMode,
   perTripPolicyTopUp = false,
+  cancellationShare = 0.25,
 }) {
   if (!["delivered", "cancelled"].includes(status)) {
     throw new PayRuleError("INVALID_PAY_INPUT", "Driver settlement requires delivered or cancelled status.");
@@ -85,11 +86,13 @@ export async function settleDriverOrder(pool, {
         engagedDistance: engagedDistance ?? order.engaged_distance,
         distanceUnit: distanceUnit || order.distance_unit,
         transportMode: transportMode || order.transport_mode,
-        basePayCents: cents(order.driver_base_pay),
-        peakBonusCents: cents(order.driver_peak_bonus),
-        incentiveBonusCents: cents(order.driver_incentive_bonus),
-        // A cancelled order is refunded to the customer, so no tip is collected and none is paid out.
-        tipCents: cancelled ? 0 : cents(order.tip),
+        // Cancelled after the driver accepted: the driver keeps a share of the trip offer (25%, or 50% for
+        // Founding and Platinum drivers), never less than the legal minimum for their engaged time (top-up below).
+        // The tip is paid in full whenever the customer was actually charged it.
+        basePayCents: cancelled ? Math.round(cents(order.driver_base_pay) * cancellationShare) : cents(order.driver_base_pay),
+        peakBonusCents: cancelled ? Math.round(cents(order.driver_peak_bonus) * cancellationShare) : cents(order.driver_peak_bonus),
+        incentiveBonusCents: cancelled ? 0 : cents(order.driver_incentive_bonus),
+        tipCents: cancelled ? cents(order.tip_charged) : cents(order.tip),
       },
       perTripPolicyTopUp,
     });

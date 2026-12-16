@@ -88,16 +88,33 @@ if (oid) {
   ok("100% of the $3 tip paid to the driver", /"tip(Cents)?":\s*(300|3(\.0+)?)\b/.test(st) || /tip[^,]*3\.00/.test(st), st.slice(0, 240));
   ok("Founding bonus recorded as an incentive", /incentive[^,]*:\s*(100|1(\.0+)?)\b/i.test(st), st.slice(0, 240));
 }
-// Cancellation after acceptance: driver paid for engaged time, tip returned
-const o2 = await order(cust.token, BC_R, BC_M, 5);
-if (o2.b?.order_id) {
-  const act2 = drivers.filter((d) => d.me?.active)[1] || drivers[0];
-  await call("POST", `/api/orders/${o2.b.order_id}/ready-for-pickup`, {}, admin.token);
-  const a2 = await call("POST", `/api/orders/${o2.b.order_id}/driver-accept`, {}, act2.token);
-  const c2 = await call("POST", `/api/orders/${o2.b.order_id}/status`, { status: "cancelled", engaged_distance: 1, distance_unit: "km", transport_mode: "car" }, act2.token);
-  const s2 = JSON.stringify(c2.b?.settlement || {});
-  ok("Cancelled after acceptance: settled, tip not paid out", a2.s === 200 && c2.s === 200 && !/"tip(Cents)?":\s*(500|5(\.0+)?)\b/.test(s2), `${c2.s} ${s2}`);
+// Cancellations: who pays depends on how far the order got
+const cA = await order(cust.token, BC_R, BC_M, 4);
+if (cA.b?.order_id) {
+  const terms = await call("GET", `/api/orders/${cA.b.order_id}/cancel-terms`, null, cust.token);
+  const r = await call("POST", `/api/orders/${cA.b.order_id}/cancel`, {}, cust.token);
+  ok("Cancel before the kitchen starts → full refund", terms.b?.stage === "before_kitchen_started" && r.s === 200 && r.b?.charge === 0 && r.b?.refund === cA.b.total, `${r.s} ${JSON.stringify(r.b)?.slice(0, 160)}`);
 }
+const cB = await order(cust.token, BC_R, BC_M, 4);
+if (cB.b?.order_id) {
+  await call("POST", `/api/orders/${cB.b.order_id}/status`, { status: "preparing" }, admin.token);
+  const r = await call("POST", `/api/orders/${cB.b.order_id}/cancel`, {}, cust.token);
+  ok("Cancel after the kitchen started → food, fees and tax charged; tip refunded", r.s === 200 && r.b?.stage === "after_kitchen_started" && Math.abs(r.b?.charge - (cB.b.total - 4)) < 0.01 && r.b?.refund === 4, `${r.s} ${JSON.stringify(r.b)?.slice(0, 160)}`);
+}
+const cC = await order(cust.token, BC_R, BC_M, 5);
+if (cC.b?.order_id) {
+  const drv = drivers.filter((d) => d.me?.active)[1] || drivers.find((d) => d.me?.active);
+  await call("POST", `/api/orders/${cC.b.order_id}/ready-for-pickup`, {}, admin.token);
+  const a2 = await call("POST", `/api/orders/${cC.b.order_id}/driver-accept`, {}, drv.token);
+  const r = await call("POST", `/api/orders/${cC.b.order_id}/cancel`, {}, cust.token);
+  ok("Cancel after a driver accepted → full order charged, tip included", a2.s === 200 && r.s === 200 && r.b?.stage === "after_driver_accepted" && Math.abs(r.b?.charge - cC.b.total) < 0.01 && r.b?.tip_charged === 5, `${r.s} ${JSON.stringify(r.b)?.slice(0, 200)}`);
+  // The driver's app reports the cancellation with their distance and vehicle, and gets paid.
+  const det = await call("POST", `/api/orders/${cC.b.order_id}/status`, { status: "cancelled", engaged_distance: 2, distance_unit: "km", transport_mode: "car" }, drv.token);
+  const calc = det.b?.settlement?.calculation || {};
+  ok("Driver on a cancelled trip: half the trip pay (Founding), full $5 tip, no bonus", calc.tipCents === 500 && calc.basePayCents === Math.round(414 * 0.5) && calc.incentiveBonusCents === 0, JSON.stringify({ base: calc.basePayCents, tip: calc.tipCents, bonus: calc.incentiveBonusCents, total: calc.totalPayCents }));
+}
+const tier = await call("GET", "/api/drivers/me/tier", null, drivers[0].token);
+ok("Driver levels: a Founding driver is at least Gold", tier.s === 200 && ["gold", "platinum"].includes(tier.b?.tier), JSON.stringify(tier.b));
 // Team pages + password reset
 const bizz = await call("GET", "/api/biz/prospects", null, admin.token);
 ok("Business Hub pipeline served by the API (43 prospects)", bizz.s === 200 && Array.isArray(bizz.b) && bizz.b.length === 43, `${bizz.s} ${Array.isArray(bizz.b) ? bizz.b.length : bizz.b?.error}`);

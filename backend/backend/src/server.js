@@ -824,7 +824,9 @@ app.post("/api/orders/:id/status", driverOrKds, async (req, res) => {
   
   try {
     let settlement = null;
+    if (status === 'cancelled') await recordCancellation(req.params.id, req.user, req.body.reason);
     if (status === 'delivered' || status === 'cancelled') {
+      const o = (await pool.query("SELECT driver_id FROM orders WHERE id = $1", [req.params.id])).rows[0];
       settlement = await settleDriverOrder(pool, {
         orderId: req.params.id,
         status,
@@ -832,7 +834,9 @@ app.post("/api/orders/:id/status", driverOrKds, async (req, res) => {
         distanceUnit: req.body.distance_unit,
         transportMode: req.body.transport_mode,
         perTripPolicyTopUp: runtime.perTripPolicyTopUp,
+        cancellationShare: o?.driver_id ? await driverCancelShare(o.driver_id) : 0.25,
       });
+      if (status === 'delivered' && o?.driver_id) await evaluateDriverTier(o.driver_id).catch(() => {});
     } else {
       let query = "UPDATE orders SET status = $1 WHERE id = $2";
       if (status === 'picked_up' || status === 'out_for_delivery') query = "UPDATE orders SET status = $1, picked_up_at = COALESCE(picked_up_at, NOW()) WHERE id = $2";
@@ -859,9 +863,7 @@ app.post("/api/orders/:id/status", driverOrKds, async (req, res) => {
         if (runtime.externalSideEffects) {
           assertExternalSideEffectAllowed(runtime, { user: { id: order.customer_id } });
           const jobPayload = jobPayloadFor((await loadJobOrder(req.params.id)) || order);
-          io.to('drivers_online').emit('new_job', jobPayload);
-          io.emit('new_job', jobPayload);
-          console.log('new_job emitted for order:', req.params.id);
+          await offerJob(req.params.id, jobPayload); // active drivers only; founding first
         } else {
           console.log(`[DRIVER OFFER SUPPRESSED] ${runtime.appEnv} order ${req.params.id}`);
         }
@@ -2349,6 +2351,125 @@ const offerJob = async (orderId, payload) => {
   return eligible.length;
 };
 
+// ==================== CANCELLATIONS ====================
+// Who pays when an order is cancelled (shown to the customer before they confirm):
+//   before the kitchen starts (unpaid / just paid, not yet accepted) → full refund
+//   kitchen has started, no driver yet                              → food + fees + tax charged; tip refunded
+//   a driver has accepted                                           → full amount charged, tip included
+// When a driver had accepted, they're paid a share of the trip (25%; 50% for Founding and Platinum drivers),
+// never less than the legal minimum for their engaged time, plus the full tip if the customer was charged it.
+// Shares are settings: pricing_regions.settings.driver.cancel_share (0.25) and cancel_share_vip (0.5).
+const cancellationTerms = (o) => {
+  const total = Number(o.total || 0), tip = Number(o.tip || 0);
+  if (o.driver_id && o.driver_accepted_at) return { stage: "after_driver_accepted", charge: round2(total), refund: 0, tip_charged: round2(tip) };
+  if (["confirmed", "preparing", "ready", "ready_for_pickup"].includes(o.status))
+    return { stage: "after_kitchen_started", charge: round2(total - tip), refund: round2(tip), tip_charged: 0 };
+  return { stage: "before_kitchen_started", charge: 0, refund: round2(total), tip_charged: 0 };
+};
+const CANCEL_MESSAGES = {
+  before_kitchen_started: "You'll get a full refund.",
+  after_kitchen_started: "The restaurant has started your food, so the food, fees and tax are charged. Your tip is refunded.",
+  after_driver_accepted: "A driver is already on the way, so the full order is charged. Your tip goes to the driver.",
+};
+async function ensureCancellationColumns() {
+  for (const c of ["cancellation_stage TEXT", "cancellation_charge NUMERIC(12,2)", "refund_amount NUMERIC(12,2)", "tip_charged NUMERIC(12,2) NOT NULL DEFAULT 0",
+    "cancelled_by TEXT", "cancellation_reason TEXT"]) await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS ${c}`);
+}
+const recordCancellation = async (orderId, user, reason) => {
+  const o = (await pool.query("SELECT * FROM orders WHERE id = $1", [orderId])).rows[0];
+  if (!o) return null;
+  if (o.cancellation_stage) return { ...cancellationTerms(o), stage: o.cancellation_stage, charge: Number(o.cancellation_charge), refund: Number(o.refund_amount), tip_charged: Number(o.tip_charged) };
+  const t = cancellationTerms(o);
+  await pool.query(`UPDATE orders SET cancellation_stage = $2, cancellation_charge = $3, refund_amount = $4, tip_charged = $5,
+      cancelled_by = $6, cancellation_reason = COALESCE($7, cancellation_reason) WHERE id = $1`,
+    [orderId, t.stage, t.charge, t.refund, t.tip_charged, user ? `${user.role}:${user.id}` : null, reason ? String(reason).slice(0, 300) : null]);
+  return t;
+};
+const driverCancelShare = async (driverId) => {
+  const d = (await getRegion("BC").catch(() => null))?.settings?.driver || {};
+  const base = Number(d.cancel_share ?? 0.25), vip = Number(d.cancel_share_vip ?? 0.5);
+  const st = await driverStatus(driverId).catch(() => ({}));
+  const tier = await evaluateDriverTier(driverId).catch(() => ({ tier: "green" }));
+  return st.founding_number || tier.tier === "platinum" ? vip : base;
+};
+const loadOwnOrder = async (req) => {
+  const o = (await pool.query("SELECT * FROM orders WHERE id = $1", [req.params.id])).rows[0];
+  if (!o) return { err: [404, "Order not found."] };
+  if (String(o.customer_id) !== String(req.user.id) && req.user.role !== "admin") return { err: [403, "Not your order."] };
+  if (["delivered", "cancelled", "canceled", "refunded"].includes(o.status)) return { err: [409, `This order is already ${o.status}.`] };
+  return { o };
+};
+// What would happen if the customer cancelled now (show this before they confirm).
+app.get("/api/orders/:id/cancel-terms", auth, async (req, res) => {
+  try {
+    const { o, err } = await loadOwnOrder(req);
+    if (err) return res.status(err[0]).json({ error: err[1] });
+    const t = cancellationTerms(o);
+    res.json({ ...t, message: CANCEL_MESSAGES[t.stage] });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post("/api/orders/:id/cancel", auth, async (req, res) => {
+  try {
+    const { o, err } = await loadOwnOrder(req);
+    if (err) return res.status(err[0]).json({ error: err[1] });
+    const t = await recordCancellation(o.id, req.user, req.body?.reason || "Cancelled by customer");
+    let settlement = null, driverPayPending = false;
+    // Engaged time ends now, at the customer's cancellation, even if the driver reports it a little later.
+    await pool.query("UPDATE orders SET status = 'cancelled', cancelled_at = COALESCE(cancelled_at, NOW()) WHERE id = $1", [o.id]);
+    if (o.driver_id && o.driver_accepted_at) {
+      try {
+        settlement = await settleDriverOrder(pool, { orderId: o.id, status: "cancelled", perTripPolicyTopUp: runtime.perTripPolicyTopUp,
+          cancellationShare: await driverCancelShare(o.driver_id) });
+      } catch (e) {
+        // The driver's app hasn't sent their distance/vehicle yet: they get paid when they report the cancellation
+        // (POST /api/orders/:id/status {status:"cancelled", engaged_distance, distance_unit, transport_mode}).
+        if (!["TRANSPORT_MODE_REQUIRED", "ENGAGED_DISTANCE_REQUIRED", "INVALID_PAY_INPUT"].includes(e.code)) throw e;
+        driverPayPending = true;
+      }
+    }
+    // Card capture/refund happens through Stripe once payments are live; the amounts are recorded on the order now.
+    io.emit("order_update", { order_id: o.id, status: "cancelled", message: "Order cancelled by the customer" });
+    if (o.driver_id) io.emit("job_cancelled", { order_id: o.id, driver_id: o.driver_id });
+    res.json({ status: "cancelled", ...t, message: CANCEL_MESSAGES[t.stage], driver_settlement: settlement ? { total_pay_cents: settlement.calculation?.totalPayCents } : null, driver_pay_pending: driverPayPending });
+  } catch (e) { res.status(e.status || 500).json({ error: e.message, code: e.code }); }
+});
+
+// ==================== DRIVER LEVELS (Green → Silver → Gold → Platinum) ====================
+// Level = delivered orders in the last 90 days: Silver 25+, Gold 75+, Platinum 150+ (settings.driver.tier_thresholds).
+// Going UP happens right away. Going DOWN is slow on purpose (gentler than DoorDash): at most ONE level every
+// 30 days, and never below what the driver's recent work earns. Founding drivers are never below Gold.
+// Platinum (like Founding) gets the bigger cancellation share.
+const TIERS = ["green", "silver", "gold", "platinum"];
+async function ensureDriverTierTable() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS driver_tiers (
+    driver_id TEXT PRIMARY KEY, tier TEXT NOT NULL DEFAULT 'green', tier_changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deliveries_90d INTEGER NOT NULL DEFAULT 0, evaluated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+}
+async function evaluateDriverTier(driverId) {
+  const d = (await getRegion("BC").catch(() => null))?.settings?.driver || {};
+  const th = { silver: 25, gold: 75, platinum: 150, ...(d.tier_thresholds || {}) };
+  const n = (await pool.query(`SELECT COUNT(*)::int AS n FROM orders WHERE driver_id::text = $1 AND status = 'delivered'
+      AND delivered_at > NOW() - INTERVAL '90 days'`, [String(driverId)])).rows[0].n;
+  let earned = n >= th.platinum ? "platinum" : n >= th.gold ? "gold" : n >= th.silver ? "silver" : "green";
+  const st = await driverStatus(driverId).catch(() => ({}));
+  if (st.founding_number && TIERS.indexOf(earned) < TIERS.indexOf("gold")) earned = "gold";
+  const cur = (await pool.query("SELECT tier, tier_changed_at FROM driver_tiers WHERE driver_id = $1", [String(driverId)])).rows[0];
+  let tier = earned, changed = !cur || cur.tier !== earned;
+  if (cur && TIERS.indexOf(earned) < TIERS.indexOf(cur.tier)) {
+    const monthsSince = (Date.now() - new Date(cur.tier_changed_at).getTime()) / (30 * 86400000);
+    tier = monthsSince >= 1 ? TIERS[Math.max(TIERS.indexOf(earned), TIERS.indexOf(cur.tier) - 1)] : cur.tier;
+    changed = tier !== cur.tier;
+  }
+  await pool.query(`INSERT INTO driver_tiers (driver_id, tier, tier_changed_at, deliveries_90d, evaluated_at) VALUES ($1,$2,NOW(),$3,NOW())
+    ON CONFLICT (driver_id) DO UPDATE SET tier = $2, deliveries_90d = $3, evaluated_at = NOW(),
+      tier_changed_at = CASE WHEN $4 THEN NOW() ELSE driver_tiers.tier_changed_at END`, [String(driverId), tier, n, changed]);
+  const next = TIERS[TIERS.indexOf(tier) + 1];
+  return { tier, deliveries_90d: n, next_tier: next || null, deliveries_for_next: next ? Math.max(0, th[next] - n) : 0, founding: !!st.founding_number };
+}
+app.get("/api/drivers/me/tier", auth, async (req, res) => {
+  try { res.json(await evaluateDriverTier(req.user.id)); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // ==================== IVRS ====================
 initIvrs(app);
 
@@ -3215,6 +3336,8 @@ runStartupSafely({
     await createMessagesTable();
     await ensureFoundingTables();
     await ensureBizTables();
+    await ensureCancellationColumns();
+    await ensureDriverTierTable();
   },
   backfill: fixDriverTipShare,
   listen: () => new Promise((resolve, reject) => {
