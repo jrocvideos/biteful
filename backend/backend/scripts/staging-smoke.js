@@ -56,7 +56,9 @@ for (let i = 1; i <= 4; i++) {
   const me = (await call("GET", "/api/drivers/me/founding", null, acct?.token)).b;
   drivers.push({ email, token: acct?.token, apply: ap, me });
 }
-ok("Driver applications saved and given founding numbers in order", drivers.every((d, i) => d.apply.s === 200) && drivers.map((d) => d.me?.founding_number).every((n, i, a) => n && (i === 0 || n === a[i - 1] + 1)), drivers.map((d) => d.me?.founding_number).join(","));
+const spotsLeft = spots0?.left ?? 0;
+if (spotsLeft >= 4) ok("Driver applications saved and given founding numbers in order", drivers.every((d) => d.apply.s === 200) && drivers.map((d) => d.me?.founding_number).every((n, i, a) => n && (i === 0 || n === a[i - 1] + 1)), drivers.map((d) => d.me?.founding_number).join(","));
+else ok(`Founding spots running out (${spotsLeft} left): later drivers get no founding number`, drivers.every((d) => d.apply.s === 200) && drivers.slice(spotsLeft).every((d) => !d.me?.founding_number), drivers.map((d) => d.me?.founding_number ?? "-").join(","));
 const cap = drivers[0].me?.active_cap ?? 3;
 const activeFlags = drivers.map((d) => d.me?.active);
 ok(`Only founding drivers within the active cap (${cap}) are active; later ones waitlisted`, drivers.every((d) => d.me?.active === (!!d.me?.founding_number && d.me.founding_number <= cap)), activeFlags.join(","));
@@ -78,6 +80,7 @@ if (oid) {
   const waitlisted = drivers.find((d) => d.me?.active === false);
   if (waitlisted) { const w = await call("POST", `/api/orders/${oid}/driver-accept`, {}, waitlisted.token); ok("Waitlisted driver cannot accept jobs", w.s === 403 && w.b?.code === "DRIVER_WAITLISTED", `${w.s} ${w.b?.code}`); }
   const act = drivers.find((d) => d.me?.active);
+  globalThis.__actFounding = !!act?.me?.founding_number;
   const acc = await call("POST", `/api/orders/${oid}/driver-accept`, {}, act.token);
   ok("Active founding driver accepts", acc.s === 200, `${acc.s} ${acc.b?.error || ""}`);
   const dup = await call("POST", `/api/orders/${oid}/driver-accept`, {}, drivers[1].token);
@@ -86,7 +89,8 @@ if (oid) {
   const st = JSON.stringify(del.b?.settlement || {});
   ok("Delivered and settled", del.s === 200 && !!del.b?.settlement, `${del.s} ${del.b?.error || st.slice(0, 160)}`);
   ok("100% of the $3 tip paid to the driver", /"tip(Cents)?":\s*(300|3(\.0+)?)\b/.test(st) || /tip[^,]*3\.00/.test(st), st.slice(0, 240));
-  ok("Founding bonus recorded as an incentive", /incentive[^,]*:\s*(100|1(\.0+)?)\b/i.test(st), st.slice(0, 240));
+  if (globalThis.__actFounding) ok("Founding bonus recorded as an incentive", /incentive[^,]*:\s*(100|1(\.0+)?)\b/i.test(st), st.slice(0, 240));
+  else ok("No founding bonus for a non-founding driver", /"incentiveBonusCents":0/.test(st), st.slice(0, 240));
 }
 // Cancellations: who pays depends on how far the order got
 const cA = await order(cust.token, BC_R, BC_M, 4);
@@ -111,10 +115,12 @@ if (cC.b?.order_id) {
   // The driver's app reports the cancellation with their distance and vehicle, and gets paid.
   const det = await call("POST", `/api/orders/${cC.b.order_id}/status`, { status: "cancelled", engaged_distance: 2, distance_unit: "km", transport_mode: "car" }, drv.token);
   const calc = det.b?.settlement?.calculation || {};
-  ok("Driver on a cancelled trip: half the trip pay (Founding), full $5 tip, no bonus", calc.tipCents === 500 && calc.basePayCents === Math.round(414 * 0.5) && calc.incentiveBonusCents === 0, JSON.stringify({ base: calc.basePayCents, tip: calc.tipCents, bonus: calc.incentiveBonusCents, total: calc.totalPayCents }));
+  const share = drv.me?.founding_number ? 0.5 : 0.25;
+  ok(`Driver on a cancelled trip: ${share * 100}% of the trip pay (${drv.me?.founding_number ? "Founding" : "regular"}), full $5 tip, no bonus`, calc.tipCents === 500 && calc.basePayCents === Math.round(414 * share) && calc.incentiveBonusCents === 0, JSON.stringify({ base: calc.basePayCents, tip: calc.tipCents, bonus: calc.incentiveBonusCents, total: calc.totalPayCents }));
 }
 const tier = await call("GET", "/api/drivers/me/tier", null, drivers[0].token);
-ok("Driver levels: a Founding driver is at least Gold", tier.s === 200 && ["gold", "platinum"].includes(tier.b?.tier), JSON.stringify(tier.b));
+if (drivers[0].me?.founding_number) ok("Driver levels: a Founding driver is at least Gold", tier.s === 200 && ["gold", "platinum"].includes(tier.b?.tier), JSON.stringify(tier.b));
+else ok("Driver levels: a new regular driver starts at Green", tier.s === 200 && tier.b?.tier === "green", JSON.stringify(tier.b));
 // Team pages + password reset
 const bizz = await call("GET", "/api/biz/prospects", null, admin.token);
 ok("Business Hub pipeline served by the API (43 prospects)", bizz.s === 200 && Array.isArray(bizz.b) && bizz.b.length >= 43, `${bizz.s} ${Array.isArray(bizz.b) ? bizz.b.length : bizz.b?.error}`);
