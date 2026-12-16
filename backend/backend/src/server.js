@@ -2593,6 +2593,148 @@ app.get("/api/drivers/me/tier", auth, async (req, res) => {
   try { res.json(await evaluateDriverTier(req.user.id)); } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ==================== MONEY TRAIL (CTO + CGO) ====================
+// Where every dollar went, for a period: what customers paid → tax (to government) → tips (to drivers) →
+// restaurants → driver pay → card fees → Boufet's gross → sales commissions → monthly costs (Railway, Supabase,
+// HostGator, …) → Boufet's net. Monthly costs are edited by an admin and every change is logged.
+async function ensureMoneyTables() {
+  await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_fee_actual NUMERIC(12,2)");
+  await pool.query(`CREATE TABLE IF NOT EXISTS operating_costs (
+    id SERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE, category TEXT NOT NULL DEFAULT 'software', monthly_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'CAD' CHECK (currency IN ('CAD','USD')), active BOOLEAN NOT NULL DEFAULT TRUE, notes TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_by TEXT)`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS operating_cost_changes (
+    id BIGSERIAL PRIMARY KEY, cost_name TEXT NOT NULL, change JSONB NOT NULL, changed_by TEXT, changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+  await pool.query("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+  await pool.query("INSERT INTO app_settings (key, value) VALUES ('fx_usd_cad', '1.38') ON CONFLICT (key) DO NOTHING");
+  for (const [name, cat, amt, cur, note] of [
+    ["Railway (servers + database)", "hosting", 5, "USD", "Hobby plan, from the Railway bill (Dec 2026: $5/month, usage included)."],
+    ["Supabase", "hosting", 0, "USD", "Enter the monthly amount."],
+    ["HostGator", "hosting", 0, "CAD", "Enter the monthly amount (domain/hosting)."],
+    ["Claude", "software", 0, "USD", "Enter the monthly amount."],
+    ["Kimi", "software", 0, "USD", "Enter the monthly amount."],
+  ]) await pool.query(`INSERT INTO operating_costs (name, category, monthly_amount, currency, notes) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (name) DO NOTHING`, [name, cat, amt, cur, note]);
+}
+const periodRange = (q) => {
+  const today = vanToday();
+  const startOf = (ymd) => new Date(`${ymd}T00:00:00-07:00`); // Vancouver is UTC-7 year-round from March 2026
+  const addD = (ymd, n) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const p = String(q.period || "month");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(q.from || "")) && /^\d{4}-\d{2}-\d{2}$/.test(String(q.to || ""))) return { label: `${q.from} to ${q.to}`, from: startOf(q.from), to: startOf(addD(q.to, 1)) };
+  if (p === "today") return { label: "Today", from: startOf(today), to: startOf(addD(today, 1)) };
+  if (p === "week") return { label: "Last 7 days", from: startOf(addD(today, -6)), to: startOf(addD(today, 1)) };
+  if (p === "last_month") { const m = today.slice(0, 7); const first = `${m}-01`; const prev = addD(first, -1).slice(0, 7); return { label: `Month of ${prev}`, from: startOf(`${prev}-01`), to: startOf(first) }; }
+  return { label: "This month so far", from: startOf(`${today.slice(0, 7)}-01`), to: startOf(addD(today, 1)) };
+};
+const vanToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Vancouver" });
+app.get("/api/admin/money-trail", requireRole("cgo"), async (req, res) => {
+  try {
+    const { label, from, to } = periodRange(req.query);
+    const orders = (await pool.query(`
+      SELECT o.id, o.status, o.created_at, o.delivered_at, o.cancelled_at, o.total, o.subtotal, o.tax, o.tip, o.commission_amount,
+             o.driver_total, o.fee_breakdown, o.payment_fee_actual, o.cancellation_stage, o.cancellation_charge, o.tip_charged,
+             r.name AS restaurant, a.calculation
+      FROM orders o LEFT JOIN restaurants r ON r.id = o.restaurant_id LEFT JOIN driver_pay_assignments a ON a.order_id = o.id
+      WHERE (o.status = 'delivered' AND o.delivered_at >= $1 AND o.delivered_at < $2)
+         OR (o.status = 'cancelled' AND COALESCE(o.cancellation_charge, 0) > 0 AND o.cancelled_at >= $1 AND o.cancelled_at < $2)
+      ORDER BY COALESCE(o.delivered_at, o.cancelled_at) DESC`, [from, to])).rows;
+    const n = (v) => Number(v || 0);
+    const T = { customers_paid: 0, tax: 0, tax_by_kind: {}, tips_to_drivers: 0, restaurants: 0, driver_pay: 0, card_fees: 0, card_fees_estimated: 0 };
+    const detail = orders.map((o) => {
+      const delivered = o.status === "delivered";
+      const paid = delivered ? n(o.total) : n(o.cancellation_charge);
+      const tax = delivered || o.cancellation_stage !== "before_kitchen_started" ? n(o.tax) : 0;
+      const tip = delivered ? n(o.tip) : n(o.tip_charged);
+      const restaurant = delivered || o.cancellation_stage ? Math.max(0, n(o.subtotal) - n(o.commission_amount)) : 0;
+      const calc = o.calculation || null;
+      const driver = calc ? Math.max(0, (n(calc.totalPayCents) - n(calc.tipCents)) / 100) : delivered ? Math.max(0, n(o.driver_total) - n(o.tip)) : 0;
+      const feeKnown = o.payment_fee_actual !== null && o.payment_fee_actual !== undefined;
+      const card = feeKnown ? n(o.payment_fee_actual) : paid > 0 ? round2(paid * 0.029 + 0.3) : 0;
+      T.customers_paid += paid; T.tax += tax; T.tips_to_drivers += tip; T.restaurants += restaurant; T.driver_pay += driver; T.card_fees += card;
+      if (!feeKnown && card) T.card_fees_estimated += card;
+      for (const l of (o.fee_breakdown?.lines || [])) if (l.kind === "tax" && (delivered || o.cancellation_stage !== "before_kitchen_started")) T.tax_by_kind[l.label] = round2((T.tax_by_kind[l.label] || 0) + n(l.amount));
+      const boufet = round2(paid - tax - tip - restaurant - driver - card);
+      return { order_id: o.id, when: o.delivered_at || o.cancelled_at, restaurant_name: o.restaurant, status: delivered ? "delivered" : `cancelled (${o.cancellation_stage})`,
+        customer_paid: round2(paid), tax: round2(tax), tip_to_driver: round2(tip), restaurant_payout: round2(restaurant), driver_pay: round2(driver), card_fee: round2(card), card_fee_estimated: !feeKnown, boufet_gross: boufet };
+    });
+    const gross = round2(T.customers_paid - T.tax - T.tips_to_drivers - T.restaurants - T.driver_pay - T.card_fees);
+    // Sales commissions earned in this period (same rules as the commission statement).
+    const sales = (await pool.query(`
+      SELECT COALESCE(s.display_name, u.email) AS rep, p.name AS restaurant, COALESCE(s.flat_bonus,150) AS flat_bonus, COALESCE(s.commission_pct,10) AS pct,
+             COALESCE(s.commission_months,12) AS months, f.first_order_at,
+             COALESCE((SELECT SUM(o.commission_amount) FROM orders o WHERE o.restaurant_id::text = p.restaurant_id AND o.status = 'delivered'
+                       AND o.delivered_at >= $1 AND o.delivered_at < $2 AND o.delivered_at < f.first_order_at + make_interval(months => COALESCE(s.commission_months,12))),0) AS period_commission
+      FROM biz_prospects p LEFT JOIN sales_reps s ON s.user_id = p.signed_by LEFT JOIN users u ON u.id::text = p.signed_by
+      LEFT JOIN LATERAL (SELECT MIN(o.delivered_at) AS first_order_at FROM orders o WHERE o.restaurant_id::text = p.restaurant_id AND o.status = 'delivered') f ON TRUE
+      WHERE p.signed_by IS NOT NULL AND p.restaurant_id IS NOT NULL AND NOT p.archived`, [from, to]).catch(() => ({ rows: [] }))).rows;
+    const salesLines = sales.map((x) => {
+      const bonus = x.first_order_at && new Date(x.first_order_at) >= from && new Date(x.first_order_at) < to ? n(x.flat_bonus) : 0;
+      const com = round2(n(x.period_commission) * n(x.pct) / 100);
+      return { rep: x.rep, restaurant: x.restaurant, bonus, commission: com, total: round2(bonus + com) };
+    }).filter((x) => x.total > 0);
+    const salesTotal = round2(salesLines.reduce((a, x) => a + x.total, 0));
+    // Monthly costs, prorated to the period by days, converted to CAD.
+    const fx = n((await pool.query("SELECT value FROM app_settings WHERE key = 'fx_usd_cad'")).rows[0]?.value || 1.38);
+    const days = Math.max(1, (Math.min(to.getTime(), Date.now()) - from.getTime()) / 86400000);
+    const costs = (await pool.query("SELECT name, category, monthly_amount, currency, notes, updated_at FROM operating_costs WHERE active ORDER BY name")).rows.map((c) => {
+      const monthlyCad = round2(n(c.monthly_amount) * (c.currency === "USD" ? fx : 1));
+      return { name: c.name, category: c.category, monthly: n(c.monthly_amount), currency: c.currency, monthly_cad: monthlyCad,
+        this_period_cad: round2(monthlyCad * days / 30.4375), needs_amount: n(c.monthly_amount) === 0, notes: c.notes, updated_at: c.updated_at };
+    });
+    const costsTotal = round2(costs.reduce((a, c) => a + c.this_period_cad, 0));
+    const net = round2(gross - salesTotal - costsTotal);
+    const r2 = round2;
+    res.json({
+      period: label, from, to, orders: detail.length, fx_usd_cad: fx,
+      trail: [
+        { step: "Customers paid", amount: r2(T.customers_paid), note: "Delivered orders plus what late cancellations were charged." },
+        { step: "Tax collected (goes to the government)", amount: -r2(T.tax), breakdown: T.tax_by_kind, note: "GST/PST/HST collected on orders. Not Boufet's money." },
+        { step: "Tips (100% to drivers)", amount: -r2(T.tips_to_drivers) },
+        { step: "Restaurants (food minus Boufet's commission)", amount: -r2(T.restaurants) },
+        { step: "Driver pay (not counting tips)", amount: -r2(T.driver_pay), note: "Trip pay, peak and founding bonuses, legal and policy top-ups, distance allowance." },
+        { step: "Card processing fees", amount: -r2(T.card_fees), note: T.card_fees_estimated ? `$${r2(T.card_fees_estimated)} is estimated at 2.9% + $0.30 until real Stripe fees are recorded.` : "" },
+        { step: "= Boufet gross (before running costs)", amount: gross, subtotal: true },
+        { step: "Sales commissions", amount: -salesTotal, lines: salesLines },
+        { step: "Monthly running costs (share for this period)", amount: -costsTotal, lines: costs.map((c) => ({ name: c.name, amount: c.this_period_cad, monthly: `${c.monthly} ${c.currency}/month`, needs_amount: c.needs_amount })) },
+        { step: "= Boufet net", amount: net, subtotal: true },
+      ],
+      warnings: [
+        ...(costs.some((c) => c.needs_amount) ? [`Monthly amounts missing for: ${costs.filter((c) => c.needs_amount).map((c) => c.name).join(", ")}.`] : []),
+        ...(T.card_fees_estimated ? ["Card fees are partly estimated."] : []),
+        "GST Boufet pays on its own costs can be claimed back once registered; not shown here. Ask the accountant.",
+      ],
+      per_order: detail.slice(0, 200),
+    });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+app.get("/api/admin/operating-costs", requireRole("cgo"), async (req, res) => {
+  try {
+    const costs = (await pool.query("SELECT * FROM operating_costs ORDER BY active DESC, name")).rows;
+    const changes = (await pool.query("SELECT * FROM operating_cost_changes ORDER BY changed_at DESC LIMIT 50")).rows;
+    const fx = (await pool.query("SELECT value FROM app_settings WHERE key = 'fx_usd_cad'")).rows[0]?.value;
+    res.json({ costs, changes, fx_usd_cad: Number(fx || 1.38) });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+app.post("/api/admin/operating-costs", requireRole("admin"), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const name = String(b.name || "").trim().slice(0, 80);
+    if (!name) return res.status(400).json({ error: "Name is required." });
+    const amount = Number(b.monthly_amount);
+    if (!Number.isFinite(amount) || amount < 0 || amount > 100000) return res.status(400).json({ error: "Monthly amount must be a number from 0 to 100,000." });
+    const currency = b.currency === "USD" ? "USD" : "CAD";
+    const before = (await pool.query("SELECT monthly_amount, currency, active FROM operating_costs WHERE name = $1", [name])).rows[0] || null;
+    await pool.query(`INSERT INTO operating_costs (name, category, monthly_amount, currency, active, notes, updated_at, updated_by) VALUES ($1,$2,$3,$4,$5,$6,NOW(),$7)
+      ON CONFLICT (name) DO UPDATE SET category = $2, monthly_amount = $3, currency = $4, active = $5, notes = COALESCE($6, operating_costs.notes), updated_at = NOW(), updated_by = $7`,
+      [name, String(b.category || "software").slice(0, 40), round2(amount), currency, b.active !== false, b.notes ? String(b.notes).slice(0, 300) : null, req.user.email]);
+    await pool.query("INSERT INTO operating_cost_changes (cost_name, change, changed_by) VALUES ($1,$2,$3)",
+      [name, JSON.stringify({ from: before, to: { monthly_amount: round2(amount), currency, active: b.active !== false } }), req.user.email]);
+    if (Number.isFinite(Number(b.fx_usd_cad)) && Number(b.fx_usd_cad) > 0.5 && Number(b.fx_usd_cad) < 3)
+      await pool.query("UPDATE app_settings SET value = $1, updated_at = NOW() WHERE key = 'fx_usd_cad'", [String(Number(b.fx_usd_cad))]);
+    res.json({ ok: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 // ==================== IVRS ====================
 initIvrs(app);
 
@@ -3461,6 +3603,7 @@ runStartupSafely({
     await ensureBizTables();
     await ensureCancellationColumns();
     await ensureDriverTierTable();
+    await ensureMoneyTables();
   },
   backfill: fixDriverTipShare,
   listen: () => new Promise((resolve, reject) => {
