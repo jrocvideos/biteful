@@ -21,12 +21,89 @@ const STATUSES: PipelineStatus[] = ['contacted', 'meeting_booked', 'signed', 'de
 
 const SCRIPTS = [
   { id: 1, title: 'The Opening Line', tag: 'At the door', color: 'from-teal-600 to-teal-800', content: `"Hi, is the owner or manager available? I'm not here to sell you anything — I just want to show you something on my phone that's making Vancouver restaurants an extra $1,000 a month. Takes 2 minutes."` },
-  { id: 2, title: 'The Core Pitch', tag: 'When they say yes', color: 'from-violet-600 to-violet-800', content: `"My name is Yolanda. I'm the Business Developer for Boufet. DoorDash charges you 30% commission. On Boufet, you pay 20%. On $100 order, that's $10 extra in your pocket. 30 orders a day = $9,000 extra per month. First 30 days are FREE. Live in 48 hours."` },
+  { id: 2, title: 'The Core Pitch', tag: 'When they say yes', color: 'from-violet-600 to-violet-800', content: `"My name is {rep}, I'm with Boufet. The big apps charge up to 30% commission. On Boufet, you pay 20%. On a $100 order, that's $10 more in your pocket. At 30 orders a day that's about $9,000 more a month. It's free to join for our founding partner restaurants."` },
   { id: 3, title: 'Already on DoorDash', tag: 'Objection handler', color: 'from-orange-600 to-orange-800', content: `"Perfect. Keep DoorDash. Add us as a second channel. More orders, lower fees, zero risk. You are literally leaving money on the table by not being on Boufet."` },
-  { id: 4, title: 'Too Busy Right Now', tag: 'Objection handler', color: 'from-rose-600 to-rose-800', content: `"The restaurants that sign now lock in our lowest commission rate. In 6 months when we have 10,000 users in this neighbourhood, you'll be the restaurant they already know. The ones who wait pay more and start later."` },
+  { id: 4, title: 'Too Busy Right Now', tag: 'Objection handler', color: 'from-rose-600 to-rose-800', content: `"Our founding partner restaurants join free and lock in our lowest commission rate. As we grow in this neighbourhood, you'll be the restaurant people already know. The ones who wait may pay a sign-up fee later."` },
   { id: 5, title: 'Need to Think About It', tag: 'Objection handler', color: 'from-slate-600 to-slate-800', content: `"Totally fair. I'll send you a one-page breakdown today and follow up in exactly 3 days. If it's still a no, I'll never bother you again. Deal?"` },
   { id: 6, title: 'The Closing Line', tag: 'Always end with this', color: 'from-emerald-600 to-emerald-800', content: `"I'm signing restaurants in this neighbourhood this week. The ones on Boufet first are the ones their neighbours order from first. I'd love that to be you. What do you say?"` },
 ];
+
+// Email templates. {restaurant} {owner} {rep} {rep_email} are filled in automatically.
+// Every email says who it's from and gives an easy way to say no (Canada's anti-spam law, CASL).
+const EMAILS = [
+  { id: 'intro', title: 'First email', when: 'Day 1',
+    subject: 'Lower delivery fees for {restaurant}',
+    body: `Hi {owner},
+
+My name is {rep}, and I work with Boufet, a food delivery app built here in Vancouver.
+
+The big delivery apps take up to 30% of every order. Boufet charges restaurants 20%. On a $100 order, that's $10 more for {restaurant}, every time.
+
+Our founding partner restaurants join free: no sign-up fee. Drivers keep 100% of their tips, and you get your own kitchen screen to manage orders.
+
+Could I stop by for 10 minutes this week to show you how it works? You can keep DoorDash or Uber Eats; Boufet is an extra channel.
+
+Thanks,
+{rep}
+Boufet | boufet.com | {rep_email}
+
+If you'd rather not hear from me again, just reply "no thanks" and I won't email again.` },
+  { id: 'follow', title: 'Follow-up', when: '3 days later',
+    subject: 'Re: Lower delivery fees for {restaurant}',
+    body: `Hi {owner},
+
+Just following up on my note about Boufet. Quick version: 20% commission instead of up to 30%, free to join as a founding partner, and a local team you can actually call.
+
+Is there a good day this week for a 10-minute visit? If now's not the right time, tell me and I'll check back in a couple of months.
+
+Thanks,
+{rep}
+Boufet | boufet.com | {rep_email}
+
+Reply "no thanks" anytime and I'll stop emailing.` },
+  { id: 'meeting', title: 'After the meeting', when: 'Same day',
+    subject: 'Great meeting you, {owner}: next steps for {restaurant}',
+    body: `Hi {owner},
+
+Thanks for your time today. As promised, here's the short version:
+
+- Commission: 20% per order (the big apps charge up to 30%)
+- Sign-up: free for founding partner restaurants
+- You keep DoorDash/Uber Eats if you want; Boufet is an extra channel
+- Kitchen screen included to accept and manage orders
+
+To get {restaurant} live, I'll need:
+1. Your current menu with prices
+2. A few photos of your best dishes (phone photos are fine)
+3. Your hours and the best contact for orders
+
+Reply with those whenever you're ready and I'll take care of the rest.
+
+Thanks,
+{rep}
+Boufet | boufet.com | {rep_email}` },
+  { id: 'welcome', title: 'Welcome aboard', when: 'After they sign',
+    subject: 'Welcome to Boufet, {restaurant}!',
+    body: `Hi {owner},
+
+Welcome to Boufet! We're excited to have {restaurant} as one of our founding partner restaurants.
+
+What happens next:
+1. We set up your menu and photos and send you a preview to check.
+2. We set up your kitchen screen and show your team how to accept orders.
+3. You go live, and we let customers in your area know.
+
+If anything comes up, reply to this email or call me. I'm your contact at Boufet.
+
+Thanks,
+{rep}
+Boufet | boufet.com | {rep_email}` },
+];
+const fillTemplate = (t: string, r: Partial<Restaurant> | null, me: { name?: string; email?: string } | null) =>
+  t.replace(/\{restaurant\}/g, r?.name || 'your restaurant').replace(/\{owner\}/g, (r?.ownerName || '').split(' ')[0] || 'there')
+   .replace(/\{rep\}/g, me?.name || 'the Boufet team').replace(/\{rep_email\}/g, me?.email || '');
+const mailtoFor = (e: typeof EMAILS[number], r: Partial<Restaurant>, me: { name?: string; email?: string } | null) =>
+  `mailto:${encodeURIComponent(r.email || '')}?subject=${encodeURIComponent(fillTemplate(e.subject, r, me))}&body=${encodeURIComponent(fillTemplate(e.body, r, me))}`;
 
 const Calc = () => {
   const [orders, setOrders] = useState(30);
@@ -143,6 +220,7 @@ export const YolandaDashboard = () => {
     setToken(''); setMe(null); setRests([]); setNotice(msg);
   }, []);
 
+  const [mailFor, setMailFor] = useState<Restaurant | null>(null);
   const [earn, setEarn] = useState<{ total: number; signed: number; earning: number } | null>(null);
   const load = useCallback(async (tok = token) => {
     if (!tok) return;
@@ -293,7 +371,7 @@ export const YolandaDashboard = () => {
               </button>
               <div className="grid grid-cols-3 gap-2 mt-3">
                 {r.phone ? <a href={telHref(r.phone)} className="flex items-center justify-center gap-1.5 py-3 bg-gray-800 active:bg-gray-700 rounded-xl text-sm"><Phone className="w-4 h-4" />Call</a> : <span className="py-3 bg-gray-800/40 rounded-xl text-sm text-gray-600 text-center">No phone</span>}
-                {r.email ? <a href={`mailto:${r.email}`} className="flex items-center justify-center gap-1.5 py-3 bg-gray-800 active:bg-gray-700 rounded-xl text-sm"><Mail className="w-4 h-4" />Email</a> : <span className="py-3 bg-gray-800/40 rounded-xl text-sm text-gray-600 text-center">No email</span>}
+                {r.email ? <button onClick={() => setMailFor(r)} className="flex items-center justify-center gap-1.5 py-3 bg-gray-800 active:bg-gray-700 rounded-xl text-sm"><Mail className="w-4 h-4" />Email</button> : <span className="py-3 bg-gray-800/40 rounded-xl text-sm text-gray-600 text-center">No email</span>}
                 {r.address ? <a href={mapHref(r.address)} target="_blank" rel="noreferrer" className="flex items-center justify-center gap-1.5 py-3 bg-gray-800 active:bg-gray-700 rounded-xl text-sm"><MapPin className="w-4 h-4" />Map</a> : <span className="py-3 bg-gray-800/40 rounded-xl text-sm text-gray-600 text-center">No address</span>}
               </div>
               <select value={r.status} onChange={e => setStatus(r, e.target.value as PipelineStatus)} className="w-full mt-2 px-3 py-3 bg-gray-800 border border-gray-700 rounded-xl text-sm text-white" aria-label="Change status">
@@ -323,8 +401,18 @@ export const YolandaDashboard = () => {
           <div className="grid md:grid-cols-2 gap-3">{SCRIPTS.map(s => (
             <div key={s.id} className="bg-gray-900 border border-gray-800 rounded-2xl overflow-hidden">
               <div className={`bg-gradient-to-r ${s.color} px-4 py-3`}><span className="text-xs text-white/80 bg-white/10 px-2 py-0.5 rounded-full">{s.tag}</span><h3 className="font-bold text-white mt-1.5">{s.title}</h3></div>
-              <div className="p-4"><p className="text-[15px] text-gray-200 leading-relaxed">{s.content}</p>
-                <button onClick={() => { navigator.clipboard?.writeText(s.content); setCopied(s.id); setTimeout(() => setCopied(null), 1500); }} className="mt-3 flex items-center gap-1.5 text-sm text-teal-400 py-1"><Copy className="w-4 h-4" />{copied === s.id ? 'Copied' : 'Copy'}</button></div>
+              <div className="p-4"><p className="text-[15px] text-gray-200 leading-relaxed">{fillTemplate(s.content, null, me)}</p>
+                <button onClick={() => { navigator.clipboard?.writeText(fillTemplate(s.content, null, me)); setCopied(s.id); setTimeout(() => setCopied(null), 1500); }} className="mt-3 flex items-center gap-1.5 text-sm text-teal-400 py-1"><Copy className="w-4 h-4" />{copied === s.id ? 'Copied' : 'Copy'}</button></div>
+            </div>
+          ))}</div>
+          <h2 className="font-bold text-lg mt-6 mb-1 flex items-center gap-2"><Mail className="w-5 h-5 text-teal-400" />Email templates</h2>
+          <p className="text-gray-400 text-sm mb-3">On a restaurant in Pipeline, tap <b>Email</b> to open one of these already filled in with their name and yours.</p>
+          <div className="grid md:grid-cols-2 gap-3">{EMAILS.map(e => (
+            <div key={e.id} className="bg-gray-900 border border-gray-800 rounded-2xl p-4">
+              <div className="flex justify-between items-start gap-2"><h3 className="font-bold">{e.title}</h3><span className="text-xs text-gray-400 bg-gray-800 px-2 py-0.5 rounded-full">{e.when}</span></div>
+              <p className="text-sm text-teal-300 mt-2">Subject: {fillTemplate(e.subject, null, me)}</p>
+              <pre className="text-[13px] text-gray-300 whitespace-pre-wrap font-sans mt-2 max-h-48 overflow-y-auto">{fillTemplate(e.body, null, me)}</pre>
+              <button onClick={() => { navigator.clipboard?.writeText(`Subject: ${fillTemplate(e.subject, null, me)}\n\n${fillTemplate(e.body, null, me)}`); setCopied(1000 + EMAILS.indexOf(e)); setTimeout(() => setCopied(null), 1500); }} className="mt-3 flex items-center gap-1.5 text-sm text-teal-400 py-1"><Copy className="w-4 h-4" />{copied === 1000 + EMAILS.indexOf(e) ? 'Copied' : 'Copy'}</button>
             </div>
           ))}</div>
           <div className="mt-4 bg-gradient-to-r from-teal-900/40 to-gray-900 border border-teal-800/40 rounded-2xl p-4"><h3 className="font-bold mb-2 flex items-center gap-2"><Zap className="w-4 h-4 text-yellow-400" />Customer One-Liner</h3><p className="text-gray-200">"Boufet charges you less, pays drivers more, and was built right here in Vancouver — not in a boardroom in San Francisco."</p></div>
@@ -341,6 +429,20 @@ export const YolandaDashboard = () => {
         {TABS.map(t => <button key={t.id} onClick={() => setTab(t.id)} className={`flex-1 flex flex-col items-center gap-1 py-2.5 ${tab === t.id ? 'text-teal-400' : 'text-gray-500'}`}><t.icon className="w-5 h-5" /><span className="text-[11px]">{t.label}</span></button>)}
       </nav>
 
+      {mailFor && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-end md:items-center justify-center p-3" onClick={() => setMailFor(null)}>
+          <div className="w-full max-w-md bg-gray-900 border border-gray-700 rounded-2xl p-4" onClick={(ev) => ev.stopPropagation()}>
+            <div className="flex justify-between items-center mb-3"><h3 className="font-bold">Email {mailFor.name}</h3><button onClick={() => setMailFor(null)} aria-label="Close"><X className="w-5 h-5 text-gray-400" /></button></div>
+            <div className="space-y-2">{EMAILS.map(e => (
+              <a key={e.id} href={mailtoFor(e, mailFor, me)} onClick={() => setMailFor(null)} className="block p-3 rounded-xl bg-gray-800 active:bg-gray-700">
+                <div className="flex justify-between"><span className="font-semibold">{e.title}</span><span className="text-xs text-gray-400">{e.when}</span></div>
+                <p className="text-xs text-gray-400 mt-0.5 truncate">{fillTemplate(e.subject, mailFor, me)}</p>
+              </a>))}
+            </div>
+            <a href={`mailto:${mailFor.email}`} onClick={() => setMailFor(null)} className="block text-center text-sm text-gray-400 underline mt-3">Blank email</a>
+          </div>
+        </div>
+      )}
       <AnimatePresence>{sheet && <ProspectSheet key={sheet.id || 'new'} initial={sheet} onClose={() => setSheet(null)} onSave={saveProspect} onArchive={sheet.id ? () => archive(sheet) : undefined} />}</AnimatePresence>
       <AnimatePresence>{toast && <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="fixed left-1/2 -translate-x-1/2 bottom-[calc(6rem+env(safe-area-inset-bottom))] sm:bottom-8 z-50 px-4 py-2.5 bg-gray-800 border border-gray-700 rounded-full text-sm shadow-lg">{toast}</motion.div>}</AnimatePresence>
     </div>
