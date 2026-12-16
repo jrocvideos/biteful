@@ -27,6 +27,9 @@ const DriverDownload = lazy(() => import('./pages/DriverDownload').then((module)
 const YolandaDashboard = lazy(() => import('./pages/YolandaDashboard').then((module) => ({ default: module.YolandaDashboard })));
 const CTODashboard = lazy(() => import('./pages/CTODashboard').then((module) => ({ default: module.CTODashboard })));
 const VancouverFoodDeliveryPage = lazy(() => import('./pages/VancouverFoodDeliveryPage').then((module) => ({ default: module.VancouverFoodDeliveryPage })));
+const ShopDeliverPage = lazy(() => import('./pages/ShopDeliverPage').then((module) => ({ default: module.ShopDeliverPage })));
+const ShopOrderPage = lazy(() => import('./pages/ShopOrderPage').then((module) => ({ default: module.ShopOrderPage })));
+const DriverShoppingPage = lazy(() => import('./pages/DriverShoppingPage').then((module) => ({ default: module.DriverShoppingPage })));
 
 const PageLoading = () => (
   <div className="flex min-h-[50vh] items-center justify-center px-4 text-sm text-muted-foreground" role="status" aria-live="polite">
@@ -37,7 +40,7 @@ const PageLoading = () => (
 function AppInner() {
   const cart = useCart();
   const location = useLocation();
-  const isBiz = location.pathname === '/biz' || location.pathname === '/cgo' || location.pathname === '/cto' || location.pathname.startsWith('/r/') || location.pathname === '/kds' || location.pathname.startsWith('/kds/') || location.pathname === '/driver';
+  const isBiz = location.pathname === '/biz' || location.pathname === '/cgo' || location.pathname === '/cto' || location.pathname.startsWith('/r/') || location.pathname === '/kds' || location.pathname.startsWith('/kds/') || location.pathname === '/driver' || location.pathname.startsWith('/driver/shopping');
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -61,7 +64,11 @@ function AppInner() {
           } />
           <Route path="/order/:id" element={<OrderTracking />} />
           <Route path="/orders" element={<OrderHistory />} />
+          <Route path="/shop" element={<ShopDeliverPage />} />
+          <Route path="/shop/orders/:id" element={<ShopOrderPage />} />
           <Route path="/driver" element={<DriverDashboard />} />
+          <Route path="/driver/shopping" element={<DriverShoppingPage />} />
+          <Route path="/driver/shopping/:id" element={<DriverShoppingPage />} />
           <Route path="/driver/signup" element={<DriverSignup />} />
           <Route path="/business" element={<BusinessSignup />} />
           <Route path="/login" element={<LoginPage />} />

@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { io } from 'socket.io-client';
+import { ArrowRight, ShoppingBasket } from 'lucide-react';
 import { DriverAccountStatus } from '../components/DriverAccountStatus';
 import type { DriverAccountStatus as AccountStatus } from '../components/DriverAccountStatus';
 import { useAuth } from '../lib/auth';
@@ -73,7 +75,22 @@ export function DriverDashboard() {
         />
 
         {!deactivated && (
-          <section aria-labelledby="active-deliveries-title">
+          <>
+            <section className="rounded-2xl border border-emerald-700/50 bg-emerald-950/20 p-5 sm:p-6" aria-labelledby="shopping-workspace-title">
+              <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
+                <div className="flex items-start gap-3">
+                  <ShoppingBasket className="mt-1 h-7 w-7 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-[0.14em] text-emerald-400">Managed-test workflow</p>
+                    <h2 id="shopping-workspace-title" className="mt-1 text-2xl font-bold">Shop + Deliver workspace</h2>
+                    <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-300">Accept shopping lists, enter actual prices, propose replacements, record receipts, and complete managed-test deliveries. No live payment or driver offer is created.</p>
+                  </div>
+                </div>
+                <Link to="/driver/shopping" className="inline-flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-400 px-5 text-sm font-bold text-slate-950 hover:bg-emerald-300">Open shopping<ArrowRight className="h-4 w-4" aria-hidden="true" /></Link>
+              </div>
+            </section>
+
+            <section aria-labelledby="active-deliveries-title">
             <h2 id="active-deliveries-title" className="mb-4 text-2xl font-bold">Active Deliveries</h2>
             {activeJobs.length === 0 && <div className="py-20 text-center text-slate-500">No active delivery jobs. Waiting for orders...</div>}
             <div className="space-y-3">
@@ -100,7 +117,8 @@ export function DriverDashboard() {
                 </div>
               ))}
             </div>
-          </section>
+            </section>
+          </>
         )}
       </div>
     </div>

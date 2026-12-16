@@ -9,6 +9,7 @@ interface DriverAccountStatusProps {
   reason?: string;
   effectiveAt?: string;
   appealStatus?: DriverAppealStatus;
+  managedTestOnly?: boolean;
 }
 
 const appealLabels: Record<DriverAppealStatus, string> = {
@@ -33,6 +34,7 @@ export function DriverAccountStatus({
   reason,
   effectiveAt,
   appealStatus,
+  managedTestOnly = false,
 }: DriverAccountStatusProps) {
   const activated = status === 'activated';
   const formattedEffectiveDate = formatEffectiveDate(effectiveAt);
@@ -71,16 +73,18 @@ export function DriverAccountStatus({
       {activated ? (
         <>
           <p className="mt-5 leading-6 text-slate-300">
-            Your driver account is activated. You can go online and receive delivery offers.
+            {managedTestOnly
+              ? 'Your driver account is activated. Shop + Deliver controls below are restricted to managed-test orders.'
+              : 'Your driver account is activated. You can go online and receive delivery offers.'}
           </p>
           <dl className="mt-5 grid gap-3 sm:grid-cols-2">
             <div className="rounded-xl border border-emerald-800/60 bg-slate-900/50 p-4">
               <dt className="text-sm text-slate-400">Delivery access</dt>
-              <dd className="mt-1 font-semibold text-emerald-300">Enabled</dd>
+              <dd className="mt-1 font-semibold text-emerald-300">{managedTestOnly ? 'Managed test only' : 'Enabled'}</dd>
             </div>
             <div className="rounded-xl border border-emerald-800/60 bg-slate-900/50 p-4">
               <dt className="text-sm text-slate-400">Driver offers</dt>
-              <dd className="mt-1 font-semibold text-emerald-300">Available when online</dd>
+              <dd className="mt-1 font-semibold text-emerald-300">{managedTestOnly ? 'No live offers' : 'Available when online'}</dd>
             </div>
           </dl>
         </>
