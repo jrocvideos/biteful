@@ -432,10 +432,8 @@ export const RestaurantKDS = () => {
             </div>
           )}
           <div className="bg-slate-800 rounded-xl p-4 border border-slate-700">
-            <div className="text-sm text-slate-400 mb-2">vs DoorDash (30% fee)</div>
-            <div className="text-xs text-slate-500">With DoorDash you would keep ${(todayRevenue * 0.70).toFixed(2)}</div>
-            <div className="text-xs text-emerald-400">With Boufet you keep ${restaurantEarnings.toFixed(2)}</div>
-            <div className="text-xs text-emerald-400 mt-1">You saved ${(todayRevenue * 0.10).toFixed(2)} today by using Boufet 🎉</div>
+            <div className="text-sm text-slate-400 mb-1">Your earnings today</div>
+            <div className="text-xs text-emerald-400">You keep ${restaurantEarnings.toFixed(2)} after Boufet's commission</div>
           </div>
         </div>
       )}

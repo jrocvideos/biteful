@@ -420,13 +420,9 @@ export const RestaurantDashboard = () => {
                     <TrendingUp className="w-6 h-6 text-green-600" />
                   </div>
                   <div className="flex-1">
-                    <h3 className="font-bold text-lg text-green-800 dark:text-green-200 mb-1">You are saving with Boufet</h3>
-                    <p className="text-sm text-green-700 dark:text-green-300 mb-3">
-                      With DoorDash (30% commission), you would have paid <span className="font-bold">${sf((totalRevenue * 0.30))}</span> in fees this week.
-                    </p>
+                    <h3 className="font-bold text-lg text-green-800 dark:text-green-200 mb-1">Your week with Boufet</h3>
                     <p className="text-sm text-green-700 dark:text-green-300">
-                      With Boufet (20% commission), you paid only <span className="font-bold">${sf(totalCommission)}</span>. 
-                      <span className="font-bold text-green-800 dark:text-green-200"> You saved ${sf(((totalRevenue * 0.30) - totalCommission))} this week!</span>
+                      Boufet commission this week: <span className="font-bold">${sf(totalCommission)}</span>. Drivers keep 100% of their tips.
                     </p>
                   </div>
                 </div>

@@ -20,9 +20,9 @@ const SC = { contacted: { label: 'Contacted', color: 'bg-blue-500/10 text-blue-4
 const STATUSES: PipelineStatus[] = ['contacted', 'meeting_booked', 'signed', 'declined'];
 
 const SCRIPTS = [
-  { id: 1, title: 'The Opening Line', tag: 'At the door', color: 'from-teal-600 to-teal-800', content: `"Hi, is the owner or manager available? I'm not here to sell you anything — I just want to show you something on my phone that's making Vancouver restaurants an extra $1,000 a month. Takes 2 minutes."` },
-  { id: 2, title: 'The Core Pitch', tag: 'When they say yes', color: 'from-violet-600 to-violet-800', content: `"My name is {rep}, I'm with Boufet. The big apps charge up to 30% commission. On Boufet, you pay 20%. On a $100 order, that's $10 more in your pocket. At 30 orders a day that's about $9,000 more a month. It's free to join for our founding partner restaurants."` },
-  { id: 3, title: 'Already on DoorDash', tag: 'Objection handler', color: 'from-orange-600 to-orange-800', content: `"Perfect. Keep DoorDash. Add us as a second channel. More orders, lower fees, zero risk. You are literally leaving money on the table by not being on Boufet."` },
+  { id: 1, title: 'The Opening Line', tag: 'At the door', color: 'from-teal-600 to-teal-800', content: `"Hi, is the owner or manager available? I'm not here to sell you anything — I just want to show you how local restaurants are getting a Vancouver delivery partner with their first 30 days commission-free. Takes 2 minutes."` },
+  { id: 2, title: 'The Core Pitch', tag: 'When they say yes', color: 'from-violet-600 to-violet-800', content: `"My name is {rep}, I'm with Boufet. We're a local delivery app, built here in Vancouver. Your first 30 days are commission-free, then it's 20% per order, with nothing hidden on top. You get a real person to call, drivers who keep 100% of their tips, and your own kitchen screen. It's free to join for our founding partner restaurants."` },
+  { id: 3, title: 'Already on DoorDash', tag: 'Objection handler', color: 'from-orange-600 to-orange-800', content: `"Perfect. Keep DoorDash. Add us as a second channel. Boufet is an extra channel: more orders from your neighbourhood, a month commission-free to try it, and no contract to lock you in."` },
   { id: 4, title: 'Too Busy Right Now', tag: 'Objection handler', color: 'from-rose-600 to-rose-800', content: `"Our founding partner restaurants join free and lock in our lowest commission rate. As we grow in this neighbourhood, you'll be the restaurant people already know. The ones who wait may pay a sign-up fee later."` },
   { id: 5, title: 'Need to Think About It', tag: 'Objection handler', color: 'from-slate-600 to-slate-800', content: `"Totally fair. I'll send you a one-page breakdown today and follow up in exactly 3 days. If it's still a no, I'll never bother you again. Deal?"` },
   { id: 6, title: 'The Closing Line', tag: 'Always end with this', color: 'from-emerald-600 to-emerald-800', content: `"I'm signing restaurants in this neighbourhood this week. The ones on Boufet first are the ones their neighbours order from first. I'd love that to be you. What do you say?"` },
@@ -37,7 +37,7 @@ const EMAILS = [
 
 My name is {rep}, and I work with Boufet, a food delivery app built here in Vancouver.
 
-The big delivery apps take up to 30% of every order. Boufet charges restaurants 20%. On a $100 order, that's $10 more for {restaurant}, every time.
+Boufet is a local delivery partner: your first 30 days are commission-free, then it's 20% per order with no extra fees, and you can call a real person here in Vancouver.
 
 Our founding partner restaurants join free: no sign-up fee. Drivers keep 100% of their tips, and you get your own kitchen screen to manage orders.
 
@@ -52,7 +52,7 @@ If you'd rather not hear from me again, just reply "no thanks" and I won't email
     subject: 'Re: Lower delivery fees for {restaurant}',
     body: `Hi {owner},
 
-Just following up on my note about Boufet. Quick version: 20% commission instead of up to 30%, free to join as a founding partner, and a local team you can actually call.
+Just following up on my note about Boufet. Quick version: 30 days commission-free, then 20% per order, free to join as a founding partner, and a local team you can actually call.
 
 Is there a good day this week for a 10-minute visit? If now's not the right time, tell me and I'll check back in a couple of months.
 
@@ -67,7 +67,7 @@ Reply "no thanks" anytime and I'll stop emailing.` },
 
 Thanks for your time today. As promised, here's the short version:
 
-- Commission: 20% per order (the big apps charge up to 30%)
+- Commission: 0% for the first 30 days, then 20% per order
 - Sign-up: free for founding partner restaurants
 - You keep DoorDash/Uber Eats if you want; Boufet is an extra channel
 - Kitchen screen included to accept and manage orders
@@ -109,22 +109,22 @@ const Calc = () => {
   const [orders, setOrders] = useState(30);
   const [avg, setAvg] = useState(45);
   const gmv = orders * avg * 30;
-  const saved = gmv * 0.10;
+  const saved = gmv * 0.20;
   return (
     <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
-      <h3 className="font-bold text-lg mb-6 text-white">Live Savings Calculator</h3>
+      <h3 className="font-bold text-lg mb-6 text-white">First-Month Savings Calculator</h3>
       <div className="space-y-5 mb-6">
         <div><div className="flex justify-between mb-2"><span className="text-sm text-gray-400">Orders per day</span><span className="font-bold text-teal-400">{orders}</span></div><input type="range" min={5} max={200} value={orders} onChange={e => setOrders(+e.target.value)} className="w-full h-8 accent-teal-500" /></div>
         <div><div className="flex justify-between mb-2"><span className="text-sm text-gray-400">Average order value</span><span className="font-bold text-teal-400">${avg}</span></div><input type="range" min={15} max={150} value={avg} onChange={e => setAvg(+e.target.value)} className="w-full h-8 accent-teal-500" /></div>
       </div>
       <div className="grid grid-cols-2 gap-3 mb-4">
-        <div className="bg-red-950/50 border border-red-900/50 rounded-xl p-4 text-center"><p className="text-xs text-red-400 mb-1">DoorDash keeps (30%)</p><p className="font-bold text-red-400 text-lg">-${(gmv*0.30).toLocaleString()}/mo</p></div>
-        <div className="bg-teal-950/50 border border-teal-900/50 rounded-xl p-4 text-center"><p className="text-xs text-teal-400 mb-1">Boufet keeps (20%)</p><p className="font-bold text-teal-400 text-lg">-${(gmv*0.20).toLocaleString()}/mo</p></div>
+        <div className="bg-gray-800/60 border border-gray-700 rounded-xl p-4 text-center"><p className="text-xs text-gray-400 mb-1">Orders this month</p><p className="font-bold text-white text-lg">${gmv.toLocaleString()}</p></div>
+        <div className="bg-teal-950/50 border border-teal-900/50 rounded-xl p-4 text-center"><p className="text-xs text-teal-400 mb-1">Boufet commission, first 30 days</p><p className="font-bold text-teal-400 text-lg">$0</p></div>
       </div>
       <div className="bg-gradient-to-r from-teal-900/50 to-emerald-900/50 border border-teal-700/50 rounded-2xl p-5 text-center">
-        <p className="text-teal-300 text-sm mb-1">This restaurant saves with Boufet</p>
+        <p className="text-teal-300 text-sm mb-1">Kept in the first month, compared with 20% commission</p>
         <p className="text-4xl font-bold text-teal-400">${saved.toLocaleString()}</p>
-        <p className="text-teal-300 text-sm mt-1">per month · ${(saved*12).toLocaleString()} per year</p>
+        <p className="text-teal-300 text-sm mt-1">After 30 days: 20% per order, the same as the BC legal maximum for large apps' basic plans</p>
       </div>
     </div>
   );

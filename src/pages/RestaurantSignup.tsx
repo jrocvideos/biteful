@@ -67,13 +67,13 @@ export const RestaurantSignup = () => {
         <div className="text-center mb-12">
           <span className="inline-block px-4 py-1.5 bg-primary/10 text-primary text-sm font-semibold rounded-full mb-4">Partner with Boufet</span>
           <h1 className="text-4xl md:text-5xl font-bold mb-4">Grow your restaurant.<br />Keep more of what you earn.</h1>
-          <p className="text-xl text-muted-foreground max-w-2xl mx-auto">We charge 20% commission. DoorDash charges 30%. On $10,000 in orders, that's $1,000 more in your pocket — every single month.</p>
+          <p className="text-xl text-muted-foreground max-w-2xl mx-auto">A Vancouver delivery partner that treats you like a neighbour. Your first 30 days are commission-free, then it's 20% per order with no hidden extras, and you can always reach a real person.</p>
         </div>
 
         {/* Comparison */}
         <div className="grid md:grid-cols-3 gap-4 mb-12">
           {[
-            { icon: DollarSign, title: '20% Commission', sub: 'DoorDash charges 30%', color: 'text-primary', bg: 'bg-primary/5 border-primary/20' },
+            { icon: DollarSign, title: '20% Commission', sub: 'No hidden extras, no long contract', color: 'text-primary', bg: 'bg-primary/5 border-primary/20' },
             { icon: Clock, title: 'Live in 48 Hours', sub: 'Free menu setup included', color: 'text-blue-500', bg: 'bg-blue-50 border-blue-200 dark:bg-blue-950/20 dark:border-blue-800' },
             { icon: TrendingDown, title: '30 Days Free', sub: 'Zero commission to start', color: 'text-emerald-500', bg: 'bg-emerald-50 border-emerald-200 dark:bg-emerald-950/20 dark:border-emerald-800' },
           ].map(({ icon: Icon, title, sub, color, bg }) => (
