@@ -16,6 +16,8 @@ const organizationAndWebsite = {
       '@id': `${SITE_URL}/#organization`,
       name: 'Boufet',
       url: `${SITE_URL}/`,
+      description: 'Local food delivery from Vancouver restaurants.',
+      areaServed: { '@type': 'City', name: 'Vancouver' },
     },
     {
       '@type': 'WebSite',
@@ -68,6 +70,10 @@ const publicPages: Record<string, PageSeo> = {
     title: 'Corporate Food Delivery in Vancouver | Boufet for Business',
     description: 'Explore team and office food ordering from local Vancouver restaurants with Boufet for Business.',
   },
+  '/partner': {
+    title: 'Partner with Boufet: Restaurant Delivery in Vancouver | Boufet',
+    description: 'List your Vancouver restaurant on Boufet. 20% commission, first 30 days commission-free, and live in about 48 hours. Apply online.',
+  },
   '/driver/signup': {
     title: 'Food Delivery Driver Opportunities in Vancouver | Boufet',
     description: 'Learn about driving with Boufet and apply for local food delivery opportunities in Vancouver.',
@@ -79,6 +85,7 @@ const privatePages: Record<string, PageSeo> = {
   '/orders': { title: 'Your Orders | Boufet', description: 'View your Boufet orders.', noIndex: true },
   '/shop': { title: 'Shop + Deliver Managed Test | Boufet', description: 'Private managed-test shopping catalog and substitution preferences.', noIndex: true },
   '/driver/shopping': { title: 'Driver Shopping Workspace | Boufet', description: 'Private managed-test driver shopping workspace.', noIndex: true },
+  '/restaurant-signup': { title: 'Partner with Boufet | Boufet', description: 'Apply to list your restaurant on Boufet.', noIndex: true },
   '/login': { title: 'Sign In | Boufet', description: 'Sign in to your Boufet account.', noIndex: true },
   '/signup': { title: 'Create an Account | Boufet', description: 'Create a Boufet customer account.', noIndex: true },
   '/driver': { title: 'Driver Dashboard | Boufet', description: 'Boufet driver dashboard.', noIndex: true },

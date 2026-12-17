@@ -1,4 +1,12 @@
 User-agent: *
 Allow: /
+Disallow: /cgo
+Disallow: /cto
+Disallow: /biz
+Disallow: /kds
+Disallow: /r/
+Disallow: /restaurant-dashboard
+Disallow: /checkout
+Disallow: /order/
 
 Sitemap: https://boufet.com/sitemap.xml

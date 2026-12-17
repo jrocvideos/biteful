@@ -1,0 +1,15 @@
+# Boufet
+
+> Boufet is a local food delivery service in Vancouver, British Columbia, Canada. Customers order from local Vancouver restaurants, and Boufet drivers deliver the food.
+
+## For customers
+- [Order food delivery](https://boufet.com/): enter a postal code to see restaurants that deliver nearby.
+- [Restaurants](https://boufet.com/restaurants): local restaurants and their menus.
+- [Vancouver food delivery guide](https://boufet.com/vancouver-food-delivery): covered neighbourhoods, including Olympic Village and Yaletown.
+
+## For restaurants
+- [Partner with Boufet](https://boufet.com/partner): restaurants pay 20% commission, the first 30 days are commission-free, and most can go live in about 48 hours.
+
+## For businesses and drivers
+- [Boufet for Business](https://boufet.com/business): team and office ordering.
+- [Drive with Boufet](https://boufet.com/driver/signup): delivery driver applications.
