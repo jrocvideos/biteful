@@ -222,6 +222,15 @@ const driverOrKds = (req, res, next) => {
   }
 };
 
+// A kitchen screen may only act on its own restaurant's orders. Returns false (and answers) when it may not.
+const kdsMayActOn = async (req, res, orderId) => {
+  if (!req.kds) return true;
+  const own = await pool.query("SELECT 1 FROM orders WHERE id = $1 AND restaurant_id::text = $2", [orderId, String(req.kds.restaurant_id)]);
+  if (own.rows.length) return true;
+  res.status(403).json({ error: "This order belongs to another restaurant" });
+  return false;
+};
+
 // Signed-in driver (or admin) only.
 const driverOnly = (req, res, next) => auth(req, res, () => {
   if (!["driver", "admin"].includes(req.user.role)) return res.status(403).json({ error: "Drivers only" });
@@ -831,8 +840,7 @@ app.post("/api/orders/:id/status", driverOrKds, async (req, res) => {
   
   if (req.kds) {
     if (!['preparing', 'ready', 'picked_up', 'cancelled'].includes(status)) return res.status(403).json({ error: "Kitchen screens can't set that status" });
-    const own = await pool.query("SELECT 1 FROM orders WHERE id = $1 AND restaurant_id::text = $2", [req.params.id, String(req.kds.restaurant_id)]);
-    if (!own.rows.length) return res.status(403).json({ error: "This order belongs to another restaurant" });
+    if (!(await kdsMayActOn(req, res, req.params.id))) return;
   }
   try {
     let settlement = null;
@@ -3030,9 +3038,10 @@ io.on('connection', (socket) => {
   });
 });
 
-app.post('/api/orders/:id/ready-for-pickup', async (req, res) => {
+app.post('/api/orders/:id/ready-for-pickup', driverOrKds, async (req, res) => {
   try {
     const orderId = req.params.id;
+    if (!(await kdsMayActOn(req, res, orderId))) return;
     const orderResult = await pool.query('SELECT * FROM orders WHERE id = $1', [orderId]);
     const order = orderResult.rows[0];
     if (!order) return res.status(404).json({ error: 'Order not found' });
@@ -3379,9 +3388,10 @@ app.get("/api/all-orders-debug", async (req, res) => {
 });
 
 // REJECT ORDER (restaurant declines incoming order)
-app.post("/api/orders/:id/reject", async (req, res) => {
+app.post("/api/orders/:id/reject", driverOrKds, async (req, res) => {
   const { reason } = req.body;
   const orderId = req.params.id;
+  if (!(await kdsMayActOn(req, res, orderId))) return;
   const validReasons = [
     'Item Unavailable',
     'Restaurant Too Busy',
