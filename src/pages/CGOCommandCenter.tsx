@@ -111,6 +111,56 @@ const REVENUE_STATUSES: Record<string, true> = {
 const isRevenueOrder = (o: Order): boolean => !!REVENUE_STATUSES[o.status];
 
 // ─── SUPERIOR CGO DASHBOARD ───
+
+// Admins give each restaurant its own 6-digit kitchen screen PIN.
+const KdsPinPanel = () => {
+  const [list, setList] = useState<{ id: string; name: string }[]>([]);
+  const [rid, setRid] = useState('');
+  const [pin, setPin] = useState('');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    fetch(`${API_URL}/api/restaurants`).then(r => r.json())
+      .then((d: any[]) => setList((Array.isArray(d) ? d : []).filter(r => r.id && r.name).map(r => ({ id: String(r.id), name: r.name }))))
+      .catch(() => {});
+  }, []);
+  const save = async () => {
+    setBusy(true); setMsg(null);
+    try {
+      const res = await fetch(`${API_URL}/api/admin/restaurants/${encodeURIComponent(rid)}/kds-pin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('boufet_token') || ''}` },
+        body: JSON.stringify({ pin }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+      const name = list.find(r => r.id === rid)?.name || 'the restaurant';
+      setMsg({ ok: true, text: `Saved. Give ${name} their PIN in person or by phone, never by text or email.` });
+      setPin('');
+    } catch (e: any) { setMsg({ ok: false, text: e.message || 'Could not save the PIN' }); }
+    setBusy(false);
+  };
+  return (
+    <div className="px-4 pt-4 max-w-7xl mx-auto">
+      <div className="bg-slate-800 rounded-xl p-4 border border-slate-700">
+        <h3 className="font-bold mb-1">Kitchen screen PINs</h3>
+        <p className="text-xs text-slate-400 mb-3">Each restaurant signs in to its kitchen screen with its own 6-digit PIN. Setting a new PIN replaces the old one.</p>
+        <div className="flex flex-col sm:flex-row gap-2">
+          <select value={rid} onChange={e => setRid(e.target.value)} className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm">
+            <option value="">Choose a restaurant</option>
+            {list.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+          </select>
+          <input value={pin} onChange={e => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" placeholder="6-digit PIN"
+            className="sm:w-40 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm tracking-widest" />
+          <button onClick={save} disabled={!rid || pin.length !== 6 || busy}
+            className="px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-sm font-semibold">{busy ? 'Saving…' : 'Set PIN'}</button>
+        </div>
+        {msg && <p className={`text-xs mt-2 ${msg.ok ? 'text-emerald-400' : 'text-red-400'}`}>{msg.text}</p>}
+      </div>
+    </div>
+  );
+};
+
 export function CGOCommandCenter() {
   return (
     <AdminGate title="Boufet CGO" subtitle="Growth command center" accent="orange">
@@ -719,6 +769,7 @@ function CGOInner() {
       )}
 
       {/* ─── RESTAURANTS TAB ─── */}
+      {activeTab === 'restaurants' && <KdsPinPanel />}
       {activeTab === 'restaurants' && (
         <div className="p-4 max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {restaurantMetrics.map(r => (

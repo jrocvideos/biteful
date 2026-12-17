@@ -205,12 +205,15 @@ const auth = async (req, res, next) => {
 const driverOrKds = (req, res, next) => {
   const kdsSecret = req.headers["x-kds-secret"];
   if (kdsSecret) {
-    if (kdsSecret === (process.env.KDS_SECRET || "BoufetKDS2026")) { req.isKds = true; return next(); }
+    // Shared secret is only accepted when KDS_SECRET is set on the server; the old built-in value no longer works.
+    if (process.env.KDS_SECRET && kdsSecret === process.env.KDS_SECRET) { req.isKds = true; return next(); }
     return res.status(401).json({ error: "Invalid KDS secret" });
   }
   try {
     const token = req.headers.authorization?.split(" ")[1];
     const decoded = jwt.verify(token, JWT_SECRET);
+    // A kitchen screen signed in with its restaurant PIN
+    if (decoded.type === "kds" && decoded.restaurant_id) { req.kds = { restaurant_id: decoded.restaurant_id }; return next(); }
     if (!["driver", "admin", "restaurant"].includes(decoded.role)) return res.status(403).json({ error: "Not allowed" });
     req.user = decoded;
     next();
@@ -826,6 +829,11 @@ app.post("/api/orders/:id/status", driverOrKds, async (req, res) => {
     return res.status(400).json({ error: `Invalid status: "${status}". Must be one of: ${validStatuses.join(', ')}` });
   }
   
+  if (req.kds) {
+    if (!['preparing', 'ready', 'picked_up', 'cancelled'].includes(status)) return res.status(403).json({ error: "Kitchen screens can't set that status" });
+    const own = await pool.query("SELECT 1 FROM orders WHERE id = $1 AND restaurant_id::text = $2", [req.params.id, String(req.kds.restaurant_id)]);
+    if (!own.rows.length) return res.status(403).json({ error: "This order belongs to another restaurant" });
+  }
   try {
     let settlement = null;
     if (status === 'cancelled') await recordCancellation(req.params.id, req.user, req.body.reason);
@@ -2612,6 +2620,14 @@ app.get("/api/drivers/me/tier", auth, async (req, res) => {
 // Where every dollar went, for a period: what customers paid → tax (to government) → tips (to drivers) →
 // restaurants → driver pay → card fees → Boufet's gross → sales commissions → monthly costs (Railway, Supabase,
 // HostGator, …) → Boufet's net. Monthly costs are edited by an admin and every change is logged.
+async function ensureKdsPinsTable() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS kds_pins (
+    restaurant_id UUID PRIMARY KEY REFERENCES restaurants(id) ON DELETE CASCADE,
+    pin_hash TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`);
+}
+
 async function ensureRestaurantApplicationsTable() {
   await pool.query(`CREATE TABLE IF NOT EXISTS restaurant_applications (
     id UUID PRIMARY KEY,
@@ -2993,10 +3009,16 @@ io.on('connection', (socket) => {
     driver.lastSent = now;
     try {
       const r = await pool.query(
-        "UPDATE orders SET driver_lat = $1, driver_lng = $2 WHERE driver_id = $3 AND status IN ('driver_assigned','driver_at_restaurant','picked_up','out_for_delivery','arrived') RETURNING id",
+        "UPDATE orders SET driver_lat = $1, driver_lng = $2 WHERE driver_id = $3 AND status IN ('driver_assigned','driver_at_restaurant','picked_up','out_for_delivery','arrived') RETURNING id, restaurant_id, status",
         [lat, lng, driver.driver_id]
       );
-      for (const row of r.rows) io.to("order:" + row.id).emit("driver_location", { order_id: row.id, lat, lng });
+      for (const row of r.rows) {
+        io.to("order:" + row.id).emit("driver_location", { order_id: row.id, lat, lng });
+        // The kitchen sees the driver coming until pickup, so food is ready on time.
+        if (['driver_assigned', 'driver_at_restaurant'].includes(row.status)) {
+          io.to("restaurant:" + row.restaurant_id).emit("driver_location", { order_id: row.id, lat, lng });
+        }
+      }
     } catch (e) {
       // driver_id may not be a user UUID (signed-out driver); skip
     }
@@ -3412,23 +3434,95 @@ app.post("/api/orders/:id/reject", async (req, res) => {
 
 
 
-// KDS PIN verification
-const KDS_PINS = {
-  "4821": { id: "bd67f62d-cdd9-4541-b6cd-d140be14fe1a", name: "Cuba Street Food" },
-  "7392": { id: "5a3ac06e-7a5d-4e5c-ba4c-4dac89a2e79d", name: "Papa Johns" },
-  "1056": { id: "cb8b55eb-118b-4895-9277-93847a329533", name: "Burger Vault" },
+// ==================== KITCHEN SCREEN (KDS) ====================
+// Each restaurant has its own 6-digit PIN, stored only as a hash. An admin sets it from the CGO page.
+const kdsAttempts = new Map(); // ip -> { count, since }
+const kdsAuth = (req, res, next) => {
+  try {
+    const decoded = jwt.verify(req.headers.authorization?.split(" ")[1], JWT_SECRET);
+    if (decoded.type !== "kds" || !decoded.restaurant_id) throw new Error("not kds");
+    req.kds = { restaurant_id: decoded.restaurant_id };
+    next();
+  } catch { res.status(401).json({ error: "Sign in to the kitchen screen again" }); }
 };
 
 app.post("/api/kds/verify-pin", async (req, res) => {
-  const { pin } = req.body;
-  const restaurant = KDS_PINS[pin];
-  if (!restaurant) return res.status(401).json({ error: "Invalid PIN" });
-  const token = jwt.sign(
-    { restaurant_id: restaurant.id, type: "kds" },
-    JWT_SECRET,
-    { expiresIn: "7d" }
-  );
-  res.json({ restaurant_id: restaurant.id, name: restaurant.name, token });
+  const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket.remoteAddress || "?";
+  const now = Date.now();
+  const a = kdsAttempts.get(ip);
+  if (a && now - a.since < 15 * 60 * 1000 && a.count >= 10) {
+    return res.status(429).json({ error: "Too many wrong PINs. Wait 15 minutes, or call Boufet." });
+  }
+  const pin = String(req.body.pin || "").trim();
+  if (!/^\d{6}$/.test(pin)) return res.status(400).json({ error: "Enter your 6-digit restaurant PIN" });
+  try {
+    const rows = (await pool.query(
+      "SELECT k.restaurant_id, k.pin_hash, r.name FROM kds_pins k JOIN restaurants r ON r.id = k.restaurant_id"
+    )).rows;
+    for (const row of rows) {
+      if (await bcrypt.compare(pin, row.pin_hash)) {
+        kdsAttempts.delete(ip);
+        const token = jwt.sign({ restaurant_id: row.restaurant_id, type: "kds" }, JWT_SECRET, { expiresIn: "30d" });
+        return res.json({ restaurant_id: row.restaurant_id, name: row.name, token });
+      }
+    }
+  } catch (e) {
+    console.error("[KDS] PIN check failed:", e.message);
+    return res.status(503).json({ error: "Can't check PINs right now. Try again in a minute." });
+  }
+  kdsAttempts.set(ip, a && now - a.since < 15 * 60 * 1000 ? { count: a.count + 1, since: a.since } : { count: 1, since: now });
+  res.status(401).json({ error: "Invalid PIN" });
+});
+
+// Admin sets or resets a restaurant's kitchen PIN.
+app.post("/api/admin/restaurants/:id/kds-pin", auth, async (req, res) => {
+  if (req.user.role !== "admin") return res.status(403).json({ error: "Admins only" });
+  const pin = String(req.body.pin || "").trim();
+  if (!/^\d{6}$/.test(pin)) return res.status(400).json({ error: "PIN must be exactly 6 digits" });
+  if (/^(\d)\1{5}$/.test(pin) || ["123456", "654321", "012345"].includes(pin)) return res.status(400).json({ error: "Pick a PIN that's harder to guess" });
+  try {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id);
+    const r = isUuid
+      ? await pool.query("SELECT id FROM restaurants WHERE id = $1", [req.params.id])
+      : await pool.query("SELECT id FROM restaurants WHERE slug = $1", [req.params.id]).catch(() => ({ rows: [] }));
+    if (!r.rows.length) return res.status(404).json({ error: "Restaurant not found" });
+    const restaurantId = r.rows[0].id;
+    for (const row of (await pool.query("SELECT restaurant_id, pin_hash FROM kds_pins WHERE restaurant_id <> $1", [restaurantId])).rows) {
+      if (await bcrypt.compare(pin, row.pin_hash)) return res.status(409).json({ error: "Another restaurant already uses that PIN" });
+    }
+    await pool.query(
+      "INSERT INTO kds_pins (restaurant_id, pin_hash, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (restaurant_id) DO UPDATE SET pin_hash = EXCLUDED.pin_hash, updated_at = NOW()",
+      [restaurantId, await bcrypt.hash(pin, 10)]
+    );
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Kitchen screen settings: restaurant name and the Boufet support line.
+app.get("/api/kds/me", kdsAuth, async (req, res) => {
+  const r = await pool.query("SELECT id, name, address, lat, lng FROM restaurants WHERE id = $1", [req.kds.restaurant_id]).catch(() => ({ rows: [] }));
+  res.json({ restaurant: r.rows[0] || null, support_phone: process.env.BOUFET_SUPPORT_PHONE || null });
+});
+
+// Menu with sold-out switches.
+app.get("/api/kds/menu", kdsAuth, async (req, res) => {
+  try {
+    const r = await pool.query("SELECT id, name, category, price, is_available FROM menu_items WHERE restaurant_id = $1 ORDER BY category NULLS LAST, name", [req.kds.restaurant_id]);
+    res.json(r.rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/api/kds/menu/:itemId/availability", kdsAuth, async (req, res) => {
+  if (typeof req.body.available !== "boolean") return res.status(400).json({ error: "available must be true or false" });
+  try {
+    const r = await pool.query(
+      "UPDATE menu_items SET is_available = $1 WHERE id = $2 AND restaurant_id = $3 RETURNING id, name, is_available",
+      [req.body.available, req.params.itemId, req.kds.restaurant_id]
+    );
+    if (!r.rows.length) return res.status(404).json({ error: "Menu item not found" });
+    io.to(`restaurant:${req.kds.restaurant_id}`).emit("menu_update", r.rows[0]);
+    res.json(r.rows[0]);
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // ==================== ORDER HISTORY ====================
@@ -3637,6 +3731,7 @@ runStartupSafely({
     await ensureDriverTierTable();
     await ensureMoneyTables();
     await ensureRestaurantApplicationsTable();
+    await ensureKdsPinsTable();
     await ensureShopDeliverTables(pool);
   },
   backfill: fixDriverTipShare,
