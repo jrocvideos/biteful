@@ -71,6 +71,12 @@ try {
                         ON CONFLICT (id) DO NOTHING`, [rid, name, prov]);
       await pool.query(`INSERT INTO menu_items (id, restaurant_id, name, price, is_available) VALUES ($1,$2,'Test meal',20.00,TRUE) ON CONFLICT (id) DO NOTHING`, [mid, rid]);
     }
+    // Kitchen PIN for the BC test kitchen (staging only; the hash is all that's stored).
+    await pool.query(`CREATE TABLE IF NOT EXISTS kds_pins (restaurant_id UUID PRIMARY KEY REFERENCES restaurants(id) ON DELETE CASCADE, pin_hash TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+    await pool.query(`ALTER TABLE kds_pins ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
+    const kdsHash = await bcrypt.hash(process.env.STAGING_KDS_PIN || "246813", 10);
+    await pool.query(`INSERT INTO kds_pins (restaurant_id, pin_hash) VALUES ($1,$2)
+                      ON CONFLICT (restaurant_id) DO UPDATE SET pin_hash = EXCLUDED.pin_hash`, ["11111111-1111-4111-8111-111111111111", kdsHash]);
     console.log("[STAGING-INIT] test restaurants ready (BC and AB)");
   }
 } catch (err) { die(err.message); } finally { await pool.end().catch(() => {}); }

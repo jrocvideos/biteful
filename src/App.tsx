@@ -19,6 +19,7 @@ const RestaurantDashboard = lazy(() => import('./pages/RestaurantDashboard').the
 const DriverDashboard = lazy(() => import('./pages/DriverDashboard').then((module) => ({ default: module.DriverDashboard })));
 const CGOCommandCenter = lazy(() => import('./pages/CGOCommandCenter').then((module) => ({ default: module.CGOCommandCenter })));
 const KDSDownload = lazy(() => import('./pages/KDSDownload').then((module) => ({ default: module.KDSDownload })));
+const RestaurantKDS = lazy(() => import('./pages/RestaurantKDS').then((module) => ({ default: module.RestaurantKDS })));
 const RestaurantsPage = lazy(() => import('./pages/RestaurantsPage').then((module) => ({ default: module.RestaurantsPage })));
 const CheckoutPage = lazy(() => import('./pages/CheckoutPage').then((module) => ({ default: module.CheckoutPage })));
 const OrderTracking = lazy(() => import('./pages/OrderTracking').then((module) => ({ default: module.OrderTracking })));
@@ -75,9 +76,9 @@ function AppInner() {
           <Route path="/login" element={<LoginPage />} />
           <Route path="/signup" element={<SignupPage />} />
           <Route path="/restaurant-dashboard" element={<RestaurantDashboard />} />
-          <Route path="/r/:slug/orders" element={<KdsRedirect />} />
-          <Route path="/kds" element={<KdsRedirect />} />
-          <Route path="/kds/:slug" element={<KdsRedirect />} />
+          <Route path="/r/:slug/orders" element={<RestaurantKDS />} />
+          <Route path="/kds" element={<RestaurantKDS />} />
+          <Route path="/kds/:slug" element={<RestaurantKDS />} />
           <Route path="/biz" element={<YolandaDashboard />} />
           <Route path="/cgo" element={<CGOCommandCenter />} />
           <Route path="/cto" element={<CTODashboard />} />
@@ -110,11 +111,5 @@ function App() {
 }
 
 // Restaurants sign in to the kitchen screen app with their own PIN. The old open test pages showed any restaurant's screen.
-const KDS_APP_URL = 'https://boufet-kds-app.vercel.app';
-const KdsRedirect = () => {
-  if (typeof window !== 'undefined') window.location.replace(KDS_APP_URL);
-  return <p style={{ padding: 24 }}>Opening the Boufet kitchen screen… <a href={KDS_APP_URL}>Tap here</a> if nothing happens.</p>;
-};
-
 export default App;
 // force rebuild Wed  8 Jul 2026 18:42:55 PDT
