@@ -27,6 +27,8 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
   const [step, setStep] = useState<'cart' | 'delivery' | 'payment'>('cart');
   const [address, setAddress] = useState('');
   const [apt, setApt] = useState('');
+  const [allergies, setAllergies] = useState('');
+  const [orderNote, setOrderNote] = useState('');
   const [deliveryTime, setDeliveryTime] = useState<'asap' | 'standard' | 'schedule'>('asap');
   const [scheduledTime, setScheduledTime] = useState('');
   const [tip, setTip] = useState(0.15);
@@ -106,7 +108,8 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
           customer_address: address + (apt ? `, ${apt}` : ''),
           delivery_type: deliveryTime,
           customer_name: user?.first_name || user?.email || 'Customer',
-          special_instructions: '',
+          special_instructions: orderNote.trim() || undefined,
+          allergies: allergies.trim() || undefined,
         }),
       });
 
@@ -245,6 +248,9 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
                       <input type="text" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Enter your street address" className="w-full pl-10 pr-4 py-3 rounded-xl bg-muted border border-border focus:outline-none focus:ring-2 focus:ring-primary/50" />
                     </div>
                     <input type="text" value={apt} onChange={(e) => setApt(e.target.value)} placeholder="Apt, suite, floor (optional)" className="w-full mt-3 px-4 py-3 rounded-xl bg-muted border border-border focus:outline-none focus:ring-2 focus:ring-primary/50" />
+                    <label className="block mt-4 text-sm font-semibold">Food allergies? <span className="font-normal text-muted-foreground">(the kitchen must confirm they've read this)</span></label>
+                    <input type="text" value={allergies} onChange={(e) => setAllergies(e.target.value)} maxLength={300} placeholder="e.g. peanuts, shellfish (leave blank if none)" className="w-full mt-1 px-4 py-3 rounded-xl bg-muted border border-border focus:outline-none focus:ring-2 focus:ring-primary/50" />
+                    <input type="text" value={orderNote} onChange={(e) => setOrderNote(e.target.value)} maxLength={300} placeholder="Note for the kitchen (optional)" className="w-full mt-3 px-4 py-3 rounded-xl bg-muted border border-border focus:outline-none focus:ring-2 focus:ring-primary/50" />
                   </div>
                   <div>
                     <label className="block text-sm font-semibold mb-3">Delivery Time</label>

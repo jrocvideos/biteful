@@ -505,6 +505,7 @@ app.get("/api/orders", async (req, res) => {
 
 app.post("/api/orders", auth, async (req, res) => {
   const { restaurant_id, items, tip = 0, customer_address, customer_lat, customer_lng, special_instructions } = req.body;
+  const allergies = req.body.allergies ? String(req.body.allergies).trim().slice(0, 300) || null : null;
   if (runtime.appEnv === "production") {
     try {
       assertExternalSideEffectAllowed(runtime, { user: req.user });
@@ -572,6 +573,7 @@ app.post("/api/orders", auth, async (req, res) => {
       );
     }
     
+    if (allergies) await client.query("UPDATE orders SET allergies = $2 WHERE id = $1", [orderId, allergies]);
     await client.query("COMMIT");
 
     // Emit to KDS immediately — don't wait for payment confirmation
@@ -595,8 +597,10 @@ app.post("/api/orders", auth, async (req, res) => {
       delivery_type: req.body.delivery_type || "asap",
       is_express: (req.body.delivery_type === "asap"),
       items: itemsResult.rows,
+      allergies,
+      allergy_flags: allergyFlags(allergies, special_instructions, ...itemsResult.rows.map((i) => i.special_instructions)),
     };
-    io.emit("new_order", orderPayload);
+    // Only this restaurant's kitchen and the ops dashboard get the order (it has the customer's address).
     io.to(`restaurant:${restaurant_id}`).emit("new_order", orderPayload);
     io.to("cgo").emit("new_order", orderPayload);
 
@@ -3325,80 +3329,235 @@ app.get("/api/all-orders-debug", async (req, res) => {
   } catch(e) { res.json({ error: e.message }); }
 });
 
-// REJECT ORDER (restaurant declines incoming order)
-app.post("/api/orders/:id/reject", async (req, res) => {
-  const { reason } = req.body;
-  const orderId = req.params.id;
-  const validReasons = [
-    'Item Unavailable',
-    'Restaurant Too Busy',
-    'Closing Soon',
-    'Kitchen Issue',
-    'Order Too Large',
-    'Other',
-    'Restaurant is closed',
-    'No time to prepare',
-    'Out of ingredients',
-    'Kitchen at capacity',
-  ];
-  
-  if (!validReasons.includes(reason)) {
-    return res.status(400).json({ error: "Invalid rejection reason" });
-  }
-  
-  try {
-    const result = await pool.query(
-      "UPDATE orders SET status = 'cancelled', cancelled_at = NOW(), cancellation_reason = $1 WHERE id = $2 AND status = 'pending_payment' RETURNING *",
-      [reason, orderId]
-    );
-    
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: "Order not found or already processed" });
-    }
-    
-    const order = result.rows[0];
-    
-    // Notify customer via socket
-    io.to(`customer:${order.customer_id}`).emit("order_rejected", {
-      order_id: orderId,
-      reason: reason,
-      message: `Your order was rejected: ${reason}`
-    });
-    
-    // Broadcast to KDS to remove the order
-    io.emit("order_update", {
-      order_id: orderId,
-      status: "cancelled",
-      cancellation_reason: reason
-    });
-    
-    res.json({ success: true, order_id: orderId, status: "cancelled", reason });
-  } catch (err) {
-    console.error("POST /api/orders/:id/reject error:", err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-
-
-// KDS PIN verification
-const KDS_PINS = {
+// ==================== KITCHEN SCREEN (KDS) ====================
+// Kitchens sign in with a restaurant PIN and only ever see and change their own restaurant's orders.
+// PINs are stored hashed in kds_pins (set by an admin); the old built-in demo PINs work only outside production.
+const DEMO_KDS_PINS = {
   "4821": { id: "bd67f62d-cdd9-4541-b6cd-d140be14fe1a", name: "Cuba Street Food" },
   "7392": { id: "5a3ac06e-7a5d-4e5c-ba4c-4dac89a2e79d", name: "Papa Johns" },
   "1056": { id: "cb8b55eb-118b-4895-9277-93847a329533", name: "Burger Vault" },
 };
+const KITCHEN_REJECT_REASONS = ["Item unavailable", "Out of ingredients", "Kitchen too busy", "Closing soon", "Kitchen issue", "Order too large", "Other",
+  // older names kept so existing screens keep working
+  "Item Unavailable", "Restaurant Too Busy", "Closing Soon", "Kitchen Issue", "Order Too Large", "Restaurant is closed", "No time to prepare", "Kitchen at capacity"];
+const PREP_CHOICES = [5, 10, 15, 20, 25, 30, 45, 60];
+const KITCHEN_NEW = ["pending_payment", "incoming", "paid", "confirmed"];
+const KITCHEN_ACTIVE = [...KITCHEN_NEW, "preparing", "ready", "ready_for_pickup", "driver_assigned", "picked_up", "out_for_delivery", "arrived"];
+// Common allergens (Health Canada's priority list). Matched in checkout allergy notes and item instructions.
+const ALLERGENS = [["peanut", /peanut/i], ["tree nuts", /\b(tree ?nuts?|nuts?|almond|cashew|walnut|pecan|hazelnut|pistachio)\b/i],
+  ["milk / dairy", /\b(milk|dairy|lactose|cheese|butter|cream)\b/i], ["egg", /\beggs?\b/i], ["wheat / gluten", /\b(gluten|wheat|celiac|coeliac)\b/i],
+  ["soy", /\bsoy/i], ["sesame", /sesame/i], ["fish", /\bfish\b/i], ["shellfish", /\b(shellfish|shrimp|prawn|crab|lobster|clam|mussel|oyster|scallop)\b/i],
+  ["mustard", /mustard/i], ["sulphites", /sulph|sulfite/i]];
+const allergyFlags = (...texts) => {
+  const t = texts.filter(Boolean).join(" \n ");
+  if (!t) return [];
+  const flags = ALLERGENS.filter(([, re]) => re.test(t)).map(([n]) => n);
+  if (!flags.length && /allerg|anaphyla|epipen/i.test(t)) flags.push("allergy (see note)");
+  return flags;
+};
+async function ensureKitchenTables() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS kds_pins (
+    restaurant_id UUID PRIMARY KEY, pin_hash TEXT NOT NULL, set_by TEXT, set_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+  for (const c of ["allergies TEXT", "allergy_checked_at TIMESTAMPTZ", "prep_minutes INTEGER", "ready_by TIMESTAMPTZ", "rejected_reason TEXT",
+    "kitchen_seen_at TIMESTAMPTZ", "kitchen_unseen_alert_at TIMESTAMPTZ"])
+    await pool.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS ${c}`);
+}
+const pinTries = new Map(); // ip -> { n, until }
+const pinLimited = (ip) => { const x = pinTries.get(ip); return x && x.n >= 8 && x.until > Date.now(); };
+const pinFailed = (ip) => { const x = pinTries.get(ip); const fresh = !x || x.until < Date.now(); pinTries.set(ip, { n: fresh ? 1 : x.n + 1, until: Date.now() + 15 * 60000 }); };
 
 app.post("/api/kds/verify-pin", async (req, res) => {
-  const { pin } = req.body;
-  const restaurant = KDS_PINS[pin];
-  if (!restaurant) return res.status(401).json({ error: "Invalid PIN" });
-  const token = jwt.sign(
-    { restaurant_id: restaurant.id, type: "kds" },
-    JWT_SECRET,
-    { expiresIn: "7d" }
-  );
-  res.json({ restaurant_id: restaurant.id, name: restaurant.name, token });
+  const ip = req.ip || "?";
+  if (pinLimited(ip)) return res.status(429).json({ error: "Too many wrong PINs. Wait 15 minutes and try again." });
+  const pin = String(req.body?.pin || "").trim();
+  if (!/^\d{4,8}$/.test(pin)) { pinFailed(ip); return res.status(401).json({ error: "Invalid PIN" }); }
+  try {
+    let restaurant = null;
+    const want = req.body?.restaurant_id;
+    const rows = (await pool.query(`SELECT k.restaurant_id, k.pin_hash, r.name FROM kds_pins k JOIN restaurants r ON r.id = k.restaurant_id
+      ${want ? "WHERE k.restaurant_id::text = $1" : ""}`, want ? [String(want)] : [])).rows;
+    for (const r of rows) if (await bcrypt.compare(pin, r.pin_hash)) { restaurant = { id: r.restaurant_id, name: r.name }; break; }
+    if (!restaurant && runtime.appEnv !== "production" && DEMO_KDS_PINS[pin]) restaurant = DEMO_KDS_PINS[pin];
+    if (!restaurant) { pinFailed(ip); return res.status(401).json({ error: "Invalid PIN" }); }
+    pinTries.delete(ip);
+    const token = jwt.sign({ restaurant_id: restaurant.id, type: "kds" }, JWT_SECRET, { expiresIn: "7d" });
+    res.json({ restaurant_id: restaurant.id, name: restaurant.name, token });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
+// Admin sets (or changes) a restaurant's kitchen PIN. Only the hash is kept.
+app.post("/api/admin/restaurants/:id/kds-pin", requireRole("admin"), async (req, res) => {
+  const pin = String(req.body?.pin || "").trim();
+  if (!/^\d{4,8}$/.test(pin)) return res.status(400).json({ error: "PIN must be 4 to 8 digits." });
+  try {
+    const r = (await pool.query("SELECT id, name FROM restaurants WHERE id::text = $1", [req.params.id])).rows[0];
+    if (!r) return res.status(404).json({ error: "Restaurant not found." });
+    const hash = await bcrypt.hash(pin, 10);
+    await pool.query(`INSERT INTO kds_pins (restaurant_id, pin_hash, set_by) VALUES ($1, $2, $3)
+      ON CONFLICT (restaurant_id) DO UPDATE SET pin_hash = EXCLUDED.pin_hash, set_by = EXCLUDED.set_by, set_at = NOW()`, [r.id, hash, String(req.user.id)]);
+    res.json({ ok: true, restaurant: r.name });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Kitchen sign-in: a KDS PIN token, or a signed-in restaurant owner/admin. Sets req.kitchenRestaurantId (null = admin, any restaurant).
+const kitchenAuth = (req, res, next) => {
+  try {
+    const d = jwt.verify(req.headers.authorization?.split(" ")[1], JWT_SECRET);
+    if (d.type === "kds" && d.restaurant_id) { req.kitchenRestaurantId = String(d.restaurant_id); req.kitchenWho = `kds:${d.restaurant_id}`; return next(); }
+    if (d.role === "admin") { req.kitchenRestaurantId = null; req.kitchenWho = `admin:${d.id}`; req.user = d; return next(); }
+    if (["restaurant", "restaurant_admin"].includes(d.role) && d.restaurant_id) { req.kitchenRestaurantId = String(d.restaurant_id); req.kitchenWho = `restaurant:${d.id}`; req.user = d; return next(); }
+    return res.status(403).json({ error: "Kitchen sign-in required." });
+  } catch { return res.status(401).json({ error: "Kitchen sign-in required." }); }
+};
+const kitchenOrder = async (req) => {
+  const o = (await pool.query("SELECT * FROM orders WHERE id::text = $1", [req.params.id])).rows[0];
+  if (!o) return { err: [404, "Order not found."] };
+  if (req.kitchenRestaurantId && String(o.restaurant_id) !== req.kitchenRestaurantId) return { err: [403, "That order belongs to another restaurant."] };
+  return { o };
+};
+const kitchenView = (o) => {
+  const items = (o.items || []).filter((i) => i && i.name);
+  const flags = allergyFlags(o.allergies, o.special_instructions, ...items.map((i) => i.special_instructions));
+  return { id: o.id, status: o.status, created_at: o.created_at, accepted_at: o.accepted_at, customer_name: o.customer_name || "Customer",
+    customer_address: o.customer_address, total: Number(o.total || 0), tip: Number(o.tip || 0), subtotal: Number(o.subtotal || 0),
+    delivery_type: o.fee_breakdown?.delivery_type || "asap", special_instructions: o.special_instructions || null,
+    allergies: o.allergies || null, allergy_flags: flags, allergy_checked_at: o.allergy_checked_at,
+    prep_minutes: o.prep_minutes, ready_by: o.ready_by, items };
+};
+const tellOrder = (o, extra = {}) => {
+  const msg = { order_id: o.id, status: o.status, ready_by: o.ready_by, prep_minutes: o.prep_minutes, ...extra };
+  io.to(`restaurant:${o.restaurant_id}`).emit("order_update", msg);
+  if (o.customer_id) io.to(`customer:${o.customer_id}`).emit("order_update", msg);
+  io.to("cgo").emit("order_update", msg);
+};
+
+// Today's open orders for this kitchen, with item notes, allergy flags and the promised ready time.
+app.get("/api/kitchen/orders", kitchenAuth, async (req, res) => {
+  try {
+    const rid = req.kitchenRestaurantId || req.query.restaurant_id;
+    if (!rid) return res.status(400).json({ error: "restaurant_id is required." });
+    const r = await pool.query(
+      `SELECT o.*, COALESCE(NULLIF(o.customer_name,''), u.first_name || ' ' || LEFT(COALESCE(u.last_name,''),1) || '.', 'Customer') AS customer_name,
+         COALESCE(json_agg(json_build_object('id', oi.id, 'name', mi.name, 'quantity', oi.quantity, 'special_instructions', oi.special_instructions)
+           ORDER BY mi.name) FILTER (WHERE oi.id IS NOT NULL), '[]') AS items
+       FROM orders o LEFT JOIN users u ON u.id = o.customer_id LEFT JOIN order_items oi ON oi.order_id = o.id LEFT JOIN menu_items mi ON mi.id = oi.menu_item_id
+       WHERE o.restaurant_id::text = $1 AND o.status = ANY($2) AND o.created_at > NOW() - INTERVAL '18 hours'
+       GROUP BY o.id, u.first_name, u.last_name ORDER BY o.created_at ASC`, [String(rid), KITCHEN_ACTIVE]);
+    res.json({ orders: r.rows.map(kitchenView), reject_reasons: KITCHEN_REJECT_REASONS.slice(0, 7), prep_choices: PREP_CHOICES });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// The screen reports which new orders it is actually showing. Orders no screen has shown within 60 s raise an alarm,
+// so a dead tablet or dropped Wi-Fi can't silently lose an order (the #1 complaint about other kitchen screens).
+app.post("/api/kitchen/seen", kitchenAuth, async (req, res) => {
+  try {
+    const ids = (Array.isArray(req.body?.order_ids) ? req.body.order_ids : []).map(String).filter((x) => /^[0-9a-f-]{36}$/i.test(x)).slice(0, 100);
+    if (!ids.length) return res.json({ seen: 0 });
+    const r = await pool.query(`UPDATE orders SET kitchen_seen_at = NOW() WHERE id::text = ANY($1) AND kitchen_seen_at IS NULL
+      ${req.kitchenRestaurantId ? "AND restaurant_id::text = $2" : ""} RETURNING id`, req.kitchenRestaurantId ? [ids, req.kitchenRestaurantId] : [ids]);
+    res.json({ seen: r.rowCount });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+const kitchenWatchdog = async () => {
+  try {
+    const r = await pool.query(`UPDATE orders o SET kitchen_unseen_alert_at = NOW() FROM restaurants r
+      WHERE r.id = o.restaurant_id AND o.status = ANY($1) AND o.kitchen_seen_at IS NULL AND o.kitchen_unseen_alert_at IS NULL
+        AND o.created_at < NOW() - INTERVAL '60 seconds' AND o.created_at > NOW() - INTERVAL '6 hours'
+      RETURNING o.id, o.restaurant_id, r.name AS restaurant_name, r.phone AS restaurant_phone`, [KITCHEN_NEW]);
+    for (const o of r.rows) {
+      console.warn(`[KITCHEN ALERT] order ${o.id} not shown on any ${o.restaurant_name} screen after 60 s`);
+      io.to("cgo").emit("kitchen_unseen", { order_id: o.id, restaurant_id: o.restaurant_id, restaurant: o.restaurant_name, phone: o.restaurant_phone || null,
+        message: `${o.restaurant_name}'s kitchen screen hasn't shown order ${o.id.slice(0, 8)} — call the restaurant.` });
+      io.to(`restaurant:${o.restaurant_id}`).emit("order_update", { order_id: o.id, status: "incoming", alarm: true });
+    }
+  } catch (e) { if (!/column .* does not exist/.test(e.message)) console.error("[KITCHEN WATCHDOG]", e.message); }
+};
+setInterval(kitchenWatchdog, 30000).unref?.();
+
+// Cook confirms they've read the allergy note. Required before an order with an allergy can be accepted.
+app.post("/api/kitchen/orders/:id/allergy-checked", kitchenAuth, async (req, res) => {
+  try {
+    const { o, err } = await kitchenOrder(req); if (err) return res.status(err[0]).json({ error: err[1] });
+    const u = (await pool.query("UPDATE orders SET allergy_checked_at = COALESCE(allergy_checked_at, NOW()) WHERE id = $1 RETURNING *", [o.id])).rows[0];
+    console.log(`[KITCHEN] allergy note checked on ${o.id} by ${req.kitchenWho}`);
+    res.json({ ok: true, allergy_checked_at: u.allergy_checked_at });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Accept with a prep time: the customer sees when it'll be ready.
+app.post("/api/kitchen/orders/:id/accept", kitchenAuth, async (req, res) => {
+  try {
+    const { o, err } = await kitchenOrder(req); if (err) return res.status(err[0]).json({ error: err[1] });
+    if (!KITCHEN_NEW.includes(o.status)) return res.status(409).json({ error: `This order is already ${o.status}.` });
+    const mins = Number(req.body?.prep_minutes);
+    if (!PREP_CHOICES.includes(mins)) return res.status(400).json({ error: `Pick a prep time: ${PREP_CHOICES.join(", ")} minutes.`, code: "PREP_TIME_REQUIRED" });
+    const items = (await pool.query("SELECT special_instructions FROM order_items WHERE order_id = $1", [o.id])).rows;
+    if (allergyFlags(o.allergies, o.special_instructions, ...items.map((i) => i.special_instructions)).length && !o.allergy_checked_at)
+      return res.status(409).json({ error: "This order has an allergy note. Confirm the kitchen has read it first.", code: "ALLERGY_CHECK_REQUIRED" });
+    const u = (await pool.query(`UPDATE orders SET status = 'preparing', accepted_at = COALESCE(accepted_at, NOW()), prep_minutes = $2::int,
+        ready_by = NOW() + make_interval(mins => $2::int) WHERE id = $1 AND status = ANY($3) RETURNING *`, [o.id, mins, KITCHEN_NEW])).rows[0];
+    if (!u) return res.status(409).json({ error: "This order was just changed. Refresh." });
+    tellOrder(u, { message: `The restaurant is making your order. Ready in about ${mins} minutes.` });
+    res.json({ status: u.status, prep_minutes: u.prep_minutes, ready_by: u.ready_by });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Running late: add minutes to the ready time (customer is told).
+app.post("/api/kitchen/orders/:id/more-time", kitchenAuth, async (req, res) => {
+  try {
+    const { o, err } = await kitchenOrder(req); if (err) return res.status(err[0]).json({ error: err[1] });
+    if (o.status !== "preparing") return res.status(409).json({ error: "Only orders being prepared can get more time." });
+    const add = Number(req.body?.minutes || 5);
+    if (![5, 10, 15].includes(add)) return res.status(400).json({ error: "Add 5, 10 or 15 minutes." });
+    const u = (await pool.query(`UPDATE orders SET prep_minutes = COALESCE(prep_minutes,0) + $2::int,
+        ready_by = GREATEST(COALESCE(ready_by, NOW()), NOW()) + make_interval(mins => $2::int) WHERE id = $1 RETURNING *`, [o.id, add])).rows[0];
+    tellOrder(u, { message: `The restaurant needs about ${add} more minutes.` });
+    res.json({ status: u.status, prep_minutes: u.prep_minutes, ready_by: u.ready_by });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Food's up: hand to the driver flow (offers go to active drivers, founding first).
+app.post("/api/kitchen/orders/:id/ready", kitchenAuth, async (req, res) => {
+  try {
+    const { o, err } = await kitchenOrder(req); if (err) return res.status(err[0]).json({ error: err[1] });
+    if (o.status !== "preparing") return res.status(409).json({ error: `This order is ${o.status}, not being prepared.` });
+    const u = (await pool.query("UPDATE orders SET status = 'ready' WHERE id = $1 AND status = 'preparing' RETURNING *", [o.id])).rows[0];
+    if (!u) return res.status(409).json({ error: "This order was just changed. Refresh." });
+    tellOrder(u, { message: "Your food is ready and waiting for the driver." });
+    let offered = 0;
+    try {
+      const full = (await pool.query(`SELECT o.*, r.name as restaurant_name, r.address as restaurant_address FROM orders o JOIN restaurants r ON r.id = o.restaurant_id WHERE o.id = $1`, [o.id])).rows[0];
+      await requireOrderPayRule(pool, full, new Date());
+      if (runtime.externalSideEffects) {
+        assertExternalSideEffectAllowed(runtime, { user: { id: full.customer_id } });
+        offered = await offerJob(o.id, jobPayloadFor((await loadJobOrder(o.id)) || full));
+      } else console.log(`[DRIVER OFFER SUPPRESSED] ${runtime.appEnv} order ${o.id}`);
+    } catch (e) { console.error("[KITCHEN] ready → driver offer failed:", e.code || e.message); }
+    res.json({ status: "ready", drivers_offered: offered });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Restaurant can't make it: the customer gets a full refund and is told why. Boufet and the restaurant are paid nothing.
+const kitchenReject = async (req, res) => {
+  try {
+    const { o, err } = await kitchenOrder(req); if (err) return res.status(err[0]).json({ error: err[1] });
+    const reason = String(req.body?.reason || "");
+    if (!KITCHEN_REJECT_REASONS.includes(reason)) return res.status(400).json({ error: "Pick a reason.", reasons: KITCHEN_REJECT_REASONS.slice(0, 7) });
+    const note = reason === "Other" ? String(req.body?.note || "").trim().slice(0, 200) : "";
+    if (reason === "Other" && !note) return res.status(400).json({ error: "Say briefly what happened." });
+    if (!KITCHEN_NEW.includes(o.status)) return res.status(409).json({ error: `This order is already ${o.status}. Call support to cancel it now.` });
+    const full = note ? `${reason}: ${note}` : reason;
+    const u = (await pool.query(`UPDATE orders SET status = 'cancelled', cancelled_at = NOW(), rejected_reason = $2, cancellation_reason = $2,
+        cancellation_stage = 'rejected_by_restaurant', cancellation_charge = 0, refund_amount = total, tip_charged = 0, cancelled_by = $3
+        WHERE id = $1 AND status = ANY($4) RETURNING *`, [o.id, full, req.kitchenWho, KITCHEN_NEW])).rows[0];
+    if (!u) return res.status(409).json({ error: "This order was just changed. Refresh." });
+    io.to(`customer:${u.customer_id}`).emit("order_rejected", { order_id: u.id, reason: full, message: `Sorry, the restaurant couldn't take your order (${reason}). You'll get a full refund.` });
+    tellOrder(u, { cancellation_reason: full });
+    res.json({ success: true, order_id: u.id, status: "cancelled", reason: full, refund: Number(u.refund_amount) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+};
+app.post("/api/kitchen/orders/:id/reject", kitchenAuth, kitchenReject);
+// Old reject address: same rules, now needs the kitchen sign-in.
+app.post("/api/orders/:id/reject", kitchenAuth, kitchenReject);
 
 // ==================== ORDER HISTORY ====================
 app.get("/api/orders/history", async (req, res) => {
@@ -3602,6 +3761,7 @@ runStartupSafely({
     await ensureFoundingTables();
     await ensureBizTables();
     await ensureCancellationColumns();
+    await ensureKitchenTables();
     await ensureDriverTierTable();
     await ensureMoneyTables();
   },

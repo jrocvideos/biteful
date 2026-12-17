@@ -68,7 +68,8 @@ function AppInner() {
           <Route path="/signup" element={<SignupPage />} />
           <Route path="/restaurant-dashboard" element={<RestaurantDashboard />} />
           <Route path="/r/:slug/orders" element={<RestaurantKDS />} />
-          <Route path="/kds" element={<KdsLauncher />} />
+          <Route path="/kds" element={<RestaurantKDS />} />
+          <Route path="/kds-test-kitchens" element={<KdsLauncher />} />
           <Route path="/kds/:slug" element={<RestaurantKDS />} />
           <Route path="/biz" element={<YolandaDashboard />} />
           <Route path="/cgo" element={<CGOCommandCenter />} />

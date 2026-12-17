@@ -1,450 +1,298 @@
-import { useState, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 
-const API_URL = 'https://api.boufet.com';
+const API_URL = (import.meta as any).env?.VITE_API_URL || 'https://api.boufet.com';
+const TOKEN_KEY = 'boufet_kds_session';
+const CACHE_KEY = 'boufet_kds_last_orders';
 
-const RESTAURANT_NAMES: Record<string, string> = {
-  'burger-vault': 'Burger Vault',
-  'papa-johns': 'Papa Johns',
-  'smoke2snack': 'Smoke2Snack',
-  'blue-water-cafe': 'Blue Water Cafe',
-  'sakura-sushi': 'Sakura Sushi',
-  'cuba-street-food': 'Cuba Street Food',
+type Item = { id: string; name: string; quantity: number; special_instructions?: string | null };
+type KOrder = {
+  id: string; status: string; created_at: string; accepted_at?: string | null; customer_name: string; customer_address?: string;
+  total: number; tip: number; delivery_type: string; special_instructions?: string | null;
+  allergies?: string | null; allergy_flags: string[]; allergy_checked_at?: string | null;
+  prep_minutes?: number | null; ready_by?: string | null; items: Item[];
 };
+type Session = { token: string; restaurant_id: string; name: string };
 
-const RESTAURANT_IDS: Record<string, string> = {
-  'burger-vault': 'cb8b55eb-118b-4895-9277-93847a329533',
-  'papa-johns': '5a3ac06e-7a5d-4e5c-ba4c-4dac89a2e79d',
-  'smoke2snack': 'a93bbf8f-4895-4908-8a71-87d390989300',
-  'blue-water-cafe': 'ec544790-3d6b-4fb8-97ab-bc4725271e75',
-  'sakura-sushi': '8eaf9ff4-2f47-4ac5-a2b2-f76860b4f6c6',
-  'cuba-street-food': 'bd67f62d-cdd9-4541-b6cd-d140be14fe1a',
+const store = {
+  get(): Session | null { try { return JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null'); } catch { return null; } },
+  set(s: Session | null) { try { if (s) localStorage.setItem(TOKEN_KEY, JSON.stringify(s)); else localStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ } },
 };
+const shortId = (id: string) => `#${id.replace(/-/g, '').slice(0, 4).toUpperCase()}`;
+const mins = (ms: number) => Math.round(ms / 60000);
+const NEW = ['pending_payment', 'incoming', 'paid', 'confirmed'];
+const WITH_DRIVER = ['driver_assigned', 'picked_up', 'out_for_delivery', 'arrived'];
+const DRIVER_LABEL: Record<string, string> = { ready: 'Waiting for driver', ready_for_pickup: 'Waiting for driver', driver_assigned: 'Driver on the way', arrived: 'Driver is here', picked_up: 'Picked up', out_for_delivery: 'Picked up' };
 
-type OrderStatus = 'incoming' | 'preparing' | 'ready' | 'driver_assigned' | 'picked_up' | 'out_for_delivery' | 'processed' | 'cancelled' | 'advanced';
-
-interface OrderItem {
-  id: string;
-  name: string;
-  quantity: number;
-  modifiers?: string[];
-  special_instructions?: string;
-}
-
-interface Order {
-  id: string;
-  orderNumber: string;
-  customerName: string;
-  customerPhone?: string;
-  status: OrderStatus;
-  items: OrderItem[];
-  total: number;
-  tip: number;
-  createdAt: Date;
-  address: string;
-  orderType: 'delivery' | 'pickup' | 'advanced';
-  isExpress?: boolean;
-  eventType?: string;
-  guestCount?: number;
-  eventDate?: Date;
-  specialInstructions?: string;
-}
-
-const MOCK_ORDERS: Order[] = [
-  {
-    id: '1', orderNumber: 'ORD-2054', customerName: 'Alex M.', status: 'incoming',
-    items: [{ id: 'i1', name: 'Double Smash Burger', quantity: 2 }, { id: 'i2', name: 'Truffle Fries', quantity: 1 }, { id: 'i3', name: 'Chocolate Shake', quantity: 2 }],
-    total: 62.50, tip: 8.00, createdAt: new Date(Date.now() - 2 * 60000),
-    address: '888 Cambie St, Suite 400', orderType: 'delivery', isExpress: true,
-  },
-  {
-    id: '2', orderNumber: 'ORD-2055', customerName: 'Priya S.', status: 'incoming',
-    items: [{ id: 'i4', name: 'Classic Burger', quantity: 1 }, { id: 'i5', name: 'Onion Rings', quantity: 1 }],
-    total: 34.75, tip: 5.00, createdAt: new Date(Date.now() - 1 * 60000),
-    address: '1028 Alberni St, Penthouse', orderType: 'delivery',
-  },
-  {
-    id: '3', orderNumber: 'ORD-2049', customerName: 'Sarah K.', status: 'preparing',
-    items: [{ id: 'i6', name: 'BBQ Bacon Burger', quantity: 2 }, { id: 'i7', name: 'Sweet Potato Fries', quantity: 2 }, { id: 'i8', name: 'Lemonade', quantity: 2 }],
-    total: 78.50, tip: 10.00, createdAt: new Date(Date.now() - 8 * 60000),
-    address: '555 W Hastings St, Floor 12', orderType: 'delivery',
-  },
-  {
-    id: '4', orderNumber: 'ORD-2050', customerName: 'James L.', status: 'preparing',
-    items: [{ id: 'i9', name: 'Veggie Burger', quantity: 1 }, { id: 'i10', name: 'Side Salad', quantity: 1 }],
-    total: 28.65, tip: 3.00, createdAt: new Date(Date.now() - 12 * 60000),
-    address: '1234 Robson St, Apt 805', orderType: 'pickup',
-  },
-  {
-    id: '5', orderNumber: 'ORD-2051', customerName: 'Maria G.', status: 'ready',
-    items: [{ id: 'i11', name: 'Double Smash Burger', quantity: 3 }, { id: 'i12', name: 'Truffle Fries', quantity: 3 }, { id: 'i13', name: 'Vanilla Shake', quantity: 2 }],
-    total: 112.40, tip: 15.00, createdAt: new Date(Date.now() - 20 * 60000),
-    address: '999 W Pender St, Apt 302', orderType: 'delivery',
-  },
-  {
-    id: '6', orderNumber: 'ORD-2052', customerName: 'David W.', status: 'ready',
-    items: [{ id: 'i14', name: 'Classic Burger', quantity: 2 }, { id: 'i15', name: 'Fries', quantity: 2 }],
-    total: 45.20, tip: 6.00, createdAt: new Date(Date.now() - 18 * 60000),
-    address: '777 Seymour St, Apt 1503', orderType: 'delivery',
-  },
-  {
-    id: '7', orderNumber: 'ADV-1001', customerName: 'Rebecca & Tom', status: 'advanced',
-    items: [{ id: 'i16', name: 'Wedding Burger Package', quantity: 80 }, { id: 'i17', name: 'Premium Sides', quantity: 80 }],
-    total: 4355.06, tip: 500.00, createdAt: new Date(Date.now() - 3 * 86400000),
-    address: 'Vancouver Yacht Club, 450 Stanley Park Dr', orderType: 'advanced',
-    eventType: 'wedding', guestCount: 80, eventDate: new Date('2026-06-15'),
-  },
-];
-
-const STATUS_CONFIG = {
-  incoming: { label: 'Incoming', color: '#EF4444', bg: 'border-red-500 bg-red-500/5' },
-  preparing: { label: 'Preparing', color: '#F59E0B', bg: 'border-yellow-500 bg-yellow-500/5' },
-  ready: { label: 'Ready', color: '#10B981', bg: 'border-emerald-500 bg-emerald-500/5' },
-  picked_up: { label: 'Picked Up', color: '#3B82F6', bg: 'border-blue-500 bg-blue-500/5' },
-  out_for_delivery: { label: 'Out for Delivery', color: '#3B82F6', bg: 'border-blue-500 bg-blue-500/5' },
-  processed: { label: 'Processed', color: '#3B82F6', bg: 'border-blue-500 bg-blue-500/5' },
-  cancelled: { label: 'Cancelled', color: '#6B7280', bg: 'border-gray-500 bg-gray-500/5' },
-  driver_assigned: { label: 'Driver Assigned', color: '#3B82F6', bg: 'border-blue-500 bg-blue-500/5' },
-  advanced: { label: 'Advanced', color: '#8B5CF6', bg: 'border-purple-500 bg-purple-500/5' },
-};
-
-const getElapsed = (date: Date) => {
-  const mins = Math.floor((Date.now() - date.getTime()) / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
-  return `${Math.floor(mins / 60)}h ${mins % 60}m ago`;
-};
-
-const KDSCard = ({ order, onAction }: { order: Order; onAction: (id: string, status: OrderStatus) => void }) => {
-  const cfg = STATUS_CONFIG[order.status];
-  const isIncoming = order.status === 'incoming';
-  const isPreparing = order.status === 'preparing';
-  const isReady = order.status === 'ready';
-
+// ---------- PIN sign-in ----------
+const PinLogin = ({ onDone }: { onDone: (s: Session) => void }) => {
+  const [pin, setPin] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const go = async (p: string) => {
+    setBusy(true); setErr('');
+    try {
+      const r = await fetch(`${API_URL}/api/kds/verify-pin`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: p }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { setErr(d.error || 'Wrong PIN'); setPin(''); return; }
+      const s = { token: d.token, restaurant_id: d.restaurant_id, name: d.name };
+      store.set(s); onDone(s);
+    } catch { setErr('No connection. Check the Wi-Fi.'); } finally { setBusy(false); }
+  };
+  const press = (k: string) => {
+    if (busy) return;
+    if (k === '⌫') return setPin((p) => p.slice(0, -1));
+    if (k === 'OK') { if (pin.length >= 4) go(pin); return; }
+    setPin((p) => (p.length < 8 ? p + k : p));
+  };
   return (
-    <div className={`relative rounded-xl border-2 p-4 ${cfg.bg} transition-all hover:scale-[1.02]`}>
-      {isIncoming && (
-        <div className="absolute top-1 right-1 w-3 h-3 bg-red-500 rounded-full animate-ping" />
-      )}
-      <div className="flex items-center justify-between mb-3">
-        <span className="font-mono font-bold text-sm">{order.orderNumber}</span>
-        <div className="flex items-center gap-2">
-          <span className="px-2 py-0.5 rounded text-xs font-medium" style={{ backgroundColor: cfg.color + '20', color: cfg.color }}>
-            {cfg.label}
-          </span>
-          {order.isExpress && <span className="text-xs">⚡ EXPRESS</span>}
-          {order.orderType === 'pickup' && <span className="text-xs">🏃 Pickup</span>}
+    <main className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
+      <div className="w-full max-w-sm text-center">
+        <div className="mx-auto mb-4 h-14 w-14 rounded-2xl bg-teal-500 flex items-center justify-center text-2xl font-black text-slate-950">B</div>
+        <h1 className="text-2xl font-bold">Boufet Kitchen</h1>
+        <p className="mt-1 text-slate-400">Enter your restaurant's kitchen PIN</p>
+        <div className="my-6 flex justify-center gap-3 h-6">
+          {Array.from({ length: Math.max(4, pin.length) }).map((_, i) => <span key={i} className={`h-4 w-4 rounded-full ${i < pin.length ? 'bg-teal-400' : 'bg-slate-700'}`} />)}
         </div>
-      </div>
-      <div className="text-2xl font-bold mb-1">${order.total.toFixed(2)}</div>
-      <div className="text-sm text-gray-400 mb-2">{order.customerName}</div>
-      <div className="text-xs text-gray-500 mb-3">{getElapsed(order.createdAt)}</div>
-      {order.eventType && (
-        <div className="mb-3 p-2 bg-purple-500/10 rounded-lg border border-purple-500/20">
-          <div className="text-xs font-medium text-purple-400">{order.eventType} • {order.guestCount} guests • {order.eventDate?.toLocaleDateString()}</div>
+        {err && <p className="mb-4 text-red-400 font-medium">{err}</p>}
+        <div className="grid grid-cols-3 gap-3">
+          {['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK'].map((k) => (
+            <button key={k} onClick={() => press(k)} disabled={busy}
+              className={`h-16 rounded-2xl text-2xl font-bold ${k === 'OK' ? 'bg-teal-500 text-slate-950' : 'bg-slate-800 hover:bg-slate-700'} disabled:opacity-50`}>{k}</button>
+          ))}
         </div>
-      )}
-      <div className="space-y-1 mb-3">
-        {order.items.slice(0, 5).map(item => (
-          <div key={item.id} className="text-sm flex items-center gap-2">
-            <span className="font-medium">{item.quantity}x</span>
-            <span>{item.name}</span>
-          </div>
-        ))}
-        {order.items.length > 5 && <div className="text-xs text-gray-500">+{order.items.length - 5} more items</div>}
+        <p className="mt-6 text-xs text-slate-500">Don't have a PIN? Ask Boufet support.</p>
       </div>
-      {order.specialInstructions && (
-        <div className="mb-3 p-2 bg-yellow-500/10 rounded text-xs text-yellow-400">📝 {order.specialInstructions}</div>
-      )}
-      <div className="text-xs text-gray-500 mb-3">📍 {order.address}</div>
-      <div className="flex gap-2">
-        {isIncoming && (
-          <button onClick={() => onAction(order.id, 'preparing')} className="flex-1 min-h-11 py-2 bg-yellow-500 hover:bg-yellow-400 rounded-lg text-sm font-bold text-white">Accept</button>
-        )}
-        {isPreparing && (
-          <button onClick={() => onAction(order.id, 'ready')} className="flex-1 min-h-11 py-2 bg-emerald-500 hover:bg-emerald-400 rounded-lg text-sm font-bold text-white">Mark Ready</button>
-        )}
-        {isReady && (
-          <div className="flex-1 min-h-11 py-2 bg-blue-500/20 rounded-lg text-sm font-medium text-blue-400 text-center">⏳ Waiting for driver...</div>
-        )}
-        {order.status === 'processed' && (
-          <div className="flex-1 min-h-11 py-2 bg-gray-500/20 rounded-lg text-sm font-medium text-gray-400 text-center">✓ Completed</div>
-        )}
-        {order.status === 'advanced' && (
-          <button onClick={() => onAction(order.id, 'incoming')} className="flex-1 min-h-11 py-2 bg-purple-500 hover:bg-purple-400 rounded-lg text-sm font-bold text-white">Start Order</button>
-        )}
-      </div>
-    </div>
+    </main>
   );
 };
 
+// ---------- One order ticket ----------
+const Ticket = ({ o, now, reasons, prepChoices, act }: {
+  o: KOrder; now: number; reasons: string[]; prepChoices: number[];
+  act: (path: string, body?: any) => Promise<string | null>;
+}) => {
+  const [rejecting, setRejecting] = useState(false);
+  const [other, setOther] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const isNew = NEW.includes(o.status);
+  const cooking = o.status === 'preparing';
+  const hasAllergy = o.allergy_flags.length > 0;
+  const allergyOk = !!o.allergy_checked_at;
+  const age = mins(now - new Date(o.created_at).getTime());
+  const left = o.ready_by ? mins(new Date(o.ready_by).getTime() - now) : null;
+  const late = cooking && left !== null && left < 0;
+  const waitingTooLong = isNew && age >= 3;
+
+  const run = async (path: string, body?: any) => {
+    setBusy(true); setErr('');
+    const e = await act(path, body);
+    if (e) setErr(e);
+    setBusy(false);
+  };
+
+  const border = (hasAllergy && !allergyOk) || late ? 'border-red-500' : isNew ? (waitingTooLong ? 'border-amber-400 animate-pulse' : 'border-amber-400') : cooking ? 'border-sky-500' : 'border-emerald-600';
+  return (
+    <article className={`rounded-2xl border-2 ${border} bg-slate-900 p-4 flex flex-col gap-3`}>
+      <header className="flex items-start justify-between gap-2">
+        <div>
+          <div className="text-2xl font-black tracking-tight">{shortId(o.id)} <span className="text-lg font-semibold text-slate-300">{o.customer_name}</span></div>
+          <div className="text-sm text-slate-400">{o.delivery_type === 'scheduled' ? 'Scheduled' : 'Delivery · ASAP'} · {age < 1 ? 'just now' : `${age} min ago`}</div>
+        </div>
+        {cooking && left !== null && (
+          <div className={`text-right ${late ? 'text-red-400' : left <= 3 ? 'text-amber-300' : 'text-sky-300'}`}>
+            <div className="text-3xl font-black tabular-nums">{late ? `+${-left}` : left}<span className="text-base font-bold"> min</span></div>
+            <div className="text-xs font-semibold uppercase">{late ? 'late' : 'to ready'}</div>
+          </div>
+        )}
+      </header>
+
+      {hasAllergy && (
+        <div className={`rounded-xl p-3 ${allergyOk ? 'bg-red-500/10 border border-red-500/40' : 'bg-red-600 text-white'}`}>
+          <div className="font-black uppercase tracking-wide">⚠ Allergy: {o.allergy_flags.join(', ')}</div>
+          {o.allergies && <div className="mt-1 font-semibold">"{o.allergies}"</div>}
+          {!allergyOk ? (
+            <button disabled={busy} onClick={() => run(`/api/kitchen/orders/${o.id}/allergy-checked`)}
+              className="mt-2 w-full min-h-12 rounded-lg bg-white text-red-700 font-black">I've read the allergy note</button>
+          ) : <div className="mt-1 text-xs text-red-300">Read by the kitchen ✓</div>}
+        </div>
+      )}
+
+      <ul className="flex flex-col gap-1.5">
+        {o.items.map((it) => (
+          <li key={it.id}>
+            <div className="text-lg"><span className="font-black text-teal-300 mr-2">{it.quantity}×</span><span className="font-semibold">{it.name}</span></div>
+            {it.special_instructions && <div className="ml-8 text-amber-300 font-medium">↳ {it.special_instructions}</div>}
+          </li>
+        ))}
+      </ul>
+      {o.special_instructions && <div className="rounded-lg bg-amber-400/10 p-2 text-amber-200 font-medium">Note: {o.special_instructions}</div>}
+
+      {err && <div className="text-red-400 text-sm font-medium">{err}</div>}
+
+      {isNew && !rejecting && (
+        <div>
+          <div className="text-xs font-bold uppercase text-slate-400 mb-1.5">Accept · ready in</div>
+          <div className="grid grid-cols-5 gap-1.5">
+            {prepChoices.filter((m) => m >= 10 && m <= 45 && m !== 25).map((m) => (
+              <button key={m} disabled={busy || (hasAllergy && !allergyOk)} onClick={() => run(`/api/kitchen/orders/${o.id}/accept`, { prep_minutes: m })}
+                className="min-h-14 rounded-xl bg-teal-500 text-slate-950 text-xl font-black leading-none disabled:opacity-30">{m}<span className="block text-[10px] font-bold uppercase">min</span></button>
+            ))}
+          </div>
+          {hasAllergy && !allergyOk && <div className="mt-1 text-xs text-red-300">Read the allergy note to accept.</div>}
+          <button disabled={busy} onClick={() => setRejecting(true)} className="mt-2 w-full min-h-11 rounded-xl border border-slate-600 text-slate-300 font-semibold">Can't make it</button>
+        </div>
+      )}
+
+      {isNew && rejecting && (
+        <div className="rounded-xl bg-slate-800 p-3">
+          <div className="font-bold mb-2">Why can't you make it? The customer gets a full refund.</div>
+          <div className="grid grid-cols-2 gap-2">
+            {reasons.filter((r) => r !== 'Other').map((r) => (
+              <button key={r} disabled={busy} onClick={() => run(`/api/kitchen/orders/${o.id}/reject`, { reason: r })}
+                className="min-h-12 rounded-lg bg-slate-700 hover:bg-red-600 font-semibold text-sm">{r}</button>
+            ))}
+          </div>
+          <div className="mt-2 flex gap-2">
+            <input value={other} onChange={(e) => setOther(e.target.value)} placeholder="Other reason…" maxLength={200}
+              className="flex-1 min-h-12 rounded-lg bg-slate-950 border border-slate-700 px-3" />
+            <button disabled={busy || !other.trim()} onClick={() => run(`/api/kitchen/orders/${o.id}/reject`, { reason: 'Other', note: other })}
+              className="min-h-12 px-4 rounded-lg bg-red-600 font-bold disabled:opacity-40">Send</button>
+          </div>
+          <button onClick={() => setRejecting(false)} className="mt-2 w-full min-h-11 rounded-lg text-slate-400">Back</button>
+        </div>
+      )}
+
+      {cooking && (
+        <div className="grid grid-cols-3 gap-2">
+          <button disabled={busy} onClick={() => run(`/api/kitchen/orders/${o.id}/more-time`, { minutes: 5 })}
+            className="min-h-14 rounded-xl bg-slate-700 font-bold">+5 min</button>
+          <button disabled={busy} onClick={() => run(`/api/kitchen/orders/${o.id}/ready`)}
+            className="col-span-2 min-h-14 rounded-xl bg-emerald-500 text-slate-950 text-xl font-black">Ready ✓</button>
+        </div>
+      )}
+
+      {!isNew && !cooking && (
+        <div className="min-h-12 rounded-xl bg-emerald-500/10 text-emerald-300 font-bold flex items-center justify-center">{DRIVER_LABEL[o.status] || o.status}</div>
+      )}
+    </article>
+  );
+};
+
+const Col = ({ title, list, tone, empty, render }: { title: string; list: KOrder[]; tone: string; empty: string; render: (o: KOrder) => JSX.Element }) => (
+  <section className="flex flex-col gap-3 min-w-0">
+    <h2 className={`flex items-center justify-between text-lg font-black uppercase tracking-wide ${tone}`}>{title}<span className="rounded-full bg-slate-800 px-3 py-0.5 text-base text-white">{list.length}</span></h2>
+    {list.map(render)}
+    {!list.length && <div className="rounded-2xl border border-dashed border-slate-700 py-10 text-center text-slate-500">{empty}</div>}
+  </section>
+);
+
+// ---------- Kitchen screen ----------
 export const RestaurantKDS = () => {
-  const { slug } = useParams<{ slug: string }>();
-  const restaurantName = RESTAURANT_NAMES[slug || ''] || slug?.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) || 'Restaurant';
+  useParams(); // /kds/:slug still opens this; the PIN decides which restaurant
+  const [session, setSession] = useState<Session | null>(() => store.get());
+  const [orders, setOrders] = useState<KOrder[]>([]);
+  const [reasons, setReasons] = useState<string[]>([]);
+  const [prepChoices, setPrep] = useState<number[]>([10, 15, 20, 30, 45]);
+  const [online, setOnline] = useState(false);
+  const [loadErr, setLoadErr] = useState('');
+  const [sound, setSound] = useState(true);
+  const [now, setNow] = useState(Date.now());
+  const known = useRef<Set<string>>(new Set());
+  const loaded = useRef(false);
+  const reported = useRef<Set<string>>(new Set());
+  const [cachedAt, setCachedAt] = useState<number | null>(null);
+  const soundRef = useRef(sound); soundRef.current = sound;
 
-  const [orders, setOrders] = useState<Order[]>(MOCK_ORDERS);
-  const [connected, setConnected] = useState(false);
-  const [soundEnabled, setSoundEnabled] = useState(true);
-  const [activeTab, setActiveTab] = useState<'kitchen'|'earnings'|'advanced'>('kitchen');
-  const [lastUpdate, setLastUpdate] = useState(new Date());
-  const socketRef = useRef<any>(null);
+  const signOut = useCallback(() => { store.set(null); setSession(null); setOrders([]); known.current = new Set(); loaded.current = false; }, []);
+
+  const load = useCallback(async () => {
+    if (!session) return;
+    try {
+      const r = await fetch(`${API_URL}/api/kitchen/orders`, { headers: { Authorization: `Bearer ${session.token}` } });
+      if (r.status === 401 || r.status === 403) { signOut(); return; }
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      const list: KOrder[] = d.orders || [];
+      const fresh = list.filter((o) => NEW.includes(o.status) && !known.current.has(o.id));
+      if (loaded.current && fresh.length && soundRef.current) new Audio('/sounds/bell.mp3').play().catch(() => {});
+      list.forEach((o) => known.current.add(o.id));
+      loaded.current = true;
+      // Tell Boufet these new orders are on screen (if not, support gets an alarm after 60 s)
+      const showing = list.filter((o) => NEW.includes(o.status) && !reported.current.has(o.id)).map((o) => o.id);
+      if (showing.length) fetch(`${API_URL}/api/kitchen/seen`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` }, body: JSON.stringify({ order_ids: showing }) })
+        .then((x) => { if (x.ok) showing.forEach((id) => reported.current.add(id)); }).catch(() => {});
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), orders: list })); } catch { /* ignore */ }
+      setCachedAt(null);
+      setOrders(list); setReasons(d.reject_reasons || []); if (d.prep_choices) setPrep(d.prep_choices); setLoadErr('');
+    } catch (e: any) {
+      setLoadErr(e.message || 'Could not load orders');
+      // Offline: keep showing the last tickets so the line keeps cooking
+      try { const c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); if (c?.orders) { setOrders((prev) => (prev.length ? prev : c.orders)); setCachedAt(c.at); } } catch { /* ignore */ }
+    }
+  }, [session, signOut]);
 
   useEffect(() => {
-    const interval = setInterval(() => {
-      setOrders(prev => prev.filter(o => {
-        if (o.status !== 'processed') return true;
-        const age = Date.now() - o.createdAt.getTime();
-        return age < 2 * 60 * 60 * 1000;
-      }));
-    }, 60000);
-    return () => clearInterval(interval);
-  }, []);
-
-  useEffect(() => {
+    if (!session) return;
+    load();
+    const poll = setInterval(load, 15000);          // backup if the live connection drops
+    const tick = setInterval(() => setNow(Date.now()), 15000);
     const socket = io(API_URL, { transports: ['websocket', 'polling'], reconnection: true });
-    socketRef.current = socket;
+    socket.on('connect', () => { setOnline(true); socket.emit('join_restaurant', session.restaurant_id); load(); });
+    socket.on('disconnect', () => setOnline(false));
+    socket.on('new_order', load);
+    socket.on('order_update', load);
+    return () => { clearInterval(poll); clearInterval(tick); socket.disconnect(); };
+  }, [session, load]);
 
-    socket.on('connect', () => {
-      setConnected(true);
-      const restaurantId = RESTAURANT_IDS[slug || ''] || slug || 'restaurant_1';
-      socket.emit('join_restaurant', restaurantId);
-    });
+  const act = useCallback(async (path: string, body?: any) => {
+    if (!session) return 'Signed out';
+    try {
+      const r = await fetch(`${API_URL}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` }, body: JSON.stringify(body || {}) });
+      const d = await r.json().catch(() => ({}));
+      await load();
+      return r.ok ? null : (d.error || `Error ${r.status}`);
+    } catch { return 'No connection. Try again.'; }
+  }, [session, load]);
 
-    socket.on('disconnect', () => setConnected(false));
+  const cols = useMemo(() => ({
+    fresh: orders.filter((o) => NEW.includes(o.status)),
+    cooking: orders.filter((o) => o.status === 'preparing').sort((a, b) => new Date(a.ready_by || 0).getTime() - new Date(b.ready_by || 0).getTime()),
+    out: orders.filter((o) => ['ready', 'ready_for_pickup', ...WITH_DRIVER].includes(o.status)),
+  }), [orders]);
 
-    socket.on('new_order', (data: any) => {
-      setLastUpdate(new Date());
-      fetch(`${API_URL}/api/orders/${data.order_id}`)
-        .then(r => r.json())
-        .then(order => {
-          const newOrder: Order = {
-            id: order.id,
-            orderNumber: `ORD-${order.id.slice(0, 6).toUpperCase()}`,
-            customerName: order.customer_name || 'Customer',
-            status: 'incoming',
-            items: (order.items || []).map((i: any) => ({ id: i.id, name: i.name, quantity: i.quantity })),
-            total: order.total || 0,
-            tip: order.tip || 0,
-            createdAt: new Date(order.created_at || Date.now()),
-            address: order.customer_address || '',
-            orderType: 'delivery',
-            isExpress: order.delivery_type === 'asap',
-          };
-          setOrders(prev => [newOrder, ...prev]);
-          if (soundEnabled) new Audio('/sounds/bell.mp3').play().catch(() => {});
-        })
-        .catch(() => {});
-    });
+  if (!session) return <PinLogin onDone={setSession} />;
 
-    socket.on('order_update', (data: any) => {
-      if (data.order_id && data.status) {
-        setOrders(prev => prev.map(o => o.id === data.order_id ? { ...o, status: data.status } : o));
-        setLastUpdate(new Date());
-      }
-    });
-
-    return () => { socket.disconnect(); };
-  }, [slug]);
-
-  const handleAction = (id: string, newStatus: OrderStatus) => {
-    setOrders(prev => prev.map(o => o.id === id ? { ...o, status: newStatus } : o));
-    fetch(`${API_URL}/api/orders/${id}/status`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: newStatus }),
-    }).catch(() => {});
-    setLastUpdate(new Date());
-
-    // Broadcast to CGO and other KDS instances
-    socketRef.current?.emit('order_status_change', { order_id: id, status: newStatus, restaurantSlug: slug });
-  };
-
-  const addTestOrder = () => {
-    const names = ['Chris P.', 'Amanda L.', 'Kevin S.', 'Jessica T.', 'Ryan M.'];
-    const items = [['Double Smash Burger', 'Truffle Fries'], ['Classic Burger', 'Onion Rings', 'Coke'], ['BBQ Bacon Burger', 'Sweet Potato Fries']];
-    const pick = items[Math.floor(Math.random() * items.length)];
-    const newOrder: Order = {
-      id: Date.now().toString(),
-      orderNumber: `ORD-${Math.floor(Math.random() * 9000 + 1000)}`,
-      customerName: names[Math.floor(Math.random() * names.length)],
-      status: 'incoming',
-      items: pick.map((name, i) => ({ id: `${i}`, name, quantity: Math.ceil(Math.random() * 2) })),
-      total: Math.floor(Math.random() * 60 + 20),
-      tip: Math.floor(Math.random() * 12 + 3),
-      createdAt: new Date(),
-      address: `${Math.floor(Math.random() * 9000 + 1000)} Robson St, Vancouver`,
-      orderType: Math.random() > 0.7 ? 'pickup' : 'delivery',
-      isExpress: Math.random() > 0.7,
-    };
-    setOrders(prev => [newOrder, ...prev]);
-  };
-
-  const incoming = orders.filter(o => o.status === 'incoming');
-  const preparing = orders.filter(o => o.status === 'preparing');
-  const ready = orders.filter(o => o.status === 'ready');
-  const withDriver = orders.filter(o => ['driver_assigned','picked_up','out_for_delivery'].includes(o.status));
-  const advanced = orders.filter(o => o.status === 'advanced');
-  const processed = orders.filter(o => o.status === 'processed');
-
-  const todayRevenue = orders.filter(o => o.status !== 'cancelled').reduce((a, o) => a + o.total, 0);
-  const completedOrders = orders.filter(o => o.status === 'processed');
-  const restaurantEarnings = todayRevenue * 0.80;
-  const boufetCommission = todayRevenue * 0.20;
+  const lateCount = cols.cooking.filter((o) => o.ready_by && new Date(o.ready_by).getTime() < now).length;
+  const render = (o: KOrder) => <Ticket key={o.id} o={o} now={now} reasons={reasons} prepChoices={prepChoices} act={act} />;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white pb-16">
-      <div className="bg-slate-900 px-3 sm:px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-700">
+    <div className="min-h-screen bg-slate-950 text-white">
+      <header className="sticky top-0 z-10 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-4 py-3 flex flex-wrap items-center gap-3 justify-between">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-8 h-8 flex-shrink-0 rounded-lg bg-gradient-to-br from-orange-500 to-red-600 flex items-center justify-center font-bold text-sm">B</div>
+          <div className="h-10 w-10 rounded-xl bg-teal-500 flex items-center justify-center font-black text-slate-950">B</div>
           <div className="min-w-0">
-            <h1 className="font-bold text-lg truncate">{restaurantName}</h1>
-            <p className="text-xs text-slate-400 truncate">Kitchen Display System<span className="hidden md:inline"> · boufet.com/r/{slug}/orders</span></p>
+            <div className="font-black text-lg truncate">{session.name}</div>
+            <div className={`text-xs font-semibold ${online ? 'text-emerald-400' : 'text-red-400'}`}>{online ? '● Live' : '● Reconnecting… (checking every 15 s)'}</div>
           </div>
         </div>
-        <div className="flex items-center justify-between sm:justify-end gap-3">
-          <div className="text-right">
-            <div className="text-xl sm:text-2xl font-bold text-emerald-400">${todayRevenue.toFixed(0)}</div>
-            <div className="text-xs text-slate-400">Revenue</div>
-          </div>
-          <div className="text-right">
-            <div className="text-xl sm:text-2xl font-bold">{orders.filter(o => o.status !== 'cancelled').length}</div>
-            <div className="text-xs text-slate-400">Orders</div>
-          </div>
-          <div className="text-right">
-            <div className="text-xl sm:text-2xl font-bold text-orange-400">{preparing.length}</div>
-            <div className="text-xs text-slate-400">Active</div>
-          </div>
-          <div className={`flex items-center gap-1.5 px-2 py-1 rounded-full text-xs border ${connected ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-red-500/10 text-red-400 border-red-500/20'}`}>
-            <div className={`w-2 h-2 rounded-full ${connected ? 'bg-emerald-400 animate-pulse' : 'bg-red-400'}`} />
-            {connected ? 'Live' : 'Demo'}
-          </div>
+        <div className="flex items-center gap-2 text-sm">
+          {lateCount > 0 && <span className="rounded-full bg-red-600 px-3 py-1 font-bold">{lateCount} late</span>}
+          <span className="text-2xl font-black tabular-nums">{new Date(now).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
+          <button onClick={() => setSound((s) => !s)} className="min-h-11 rounded-lg bg-slate-800 px-3 font-semibold">{sound ? '🔔 On' : '🔕 Off'}</button>
+          <button onClick={signOut} className="min-h-11 rounded-lg bg-slate-800 px-3 font-semibold">Sign out</button>
         </div>
-      </div>
-
-      <div className="flex gap-1 p-2 bg-slate-800 border-b border-slate-700">
-        {(['kitchen', 'earnings', 'advanced'] as const).map(tab => (
-          <button key={tab} onClick={() => setActiveTab(tab)} className={`min-h-11 px-4 py-2 rounded-lg text-sm font-medium capitalize ${activeTab === tab ? 'bg-orange-500/20 text-orange-400 border border-orange-500/30' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}>
-            {tab}
-          </button>
-        ))}
-      </div>
-
-      {activeTab === 'kitchen' && (
-        <div className="p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-bold text-sm uppercase tracking-wider text-red-400">Incoming</h2>
-              <span className="bg-red-500/20 text-red-400 px-2 py-0.5 rounded-full text-xs font-bold">{incoming.length}</span>
-            </div>
-            <div className="space-y-3">
-              {incoming.map(order => <KDSCard key={order.id} order={order} onAction={handleAction} />)}
-              {incoming.length === 0 && advanced.length === 0 && <div className="text-center text-slate-500 py-8">No incoming orders</div>}
-            </div>
-          </div>
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-bold text-sm uppercase tracking-wider text-yellow-400">Preparing</h2>
-              <span className="bg-yellow-500/20 text-yellow-400 px-2 py-0.5 rounded-full text-xs font-bold">{preparing.length}</span>
-            </div>
-            <div className="space-y-3">
-              {preparing.map(order => <KDSCard key={order.id} order={order} onAction={handleAction} />)}
-              {preparing.length === 0 && <div className="text-center text-slate-500 py-8">Kitchen is clear</div>}
-            </div>
-          </div>
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-bold text-sm uppercase tracking-wider text-blue-400">With Driver</h2>
-              <span className="bg-blue-500/20 text-blue-400 px-2 py-0.5 rounded-full text-xs font-bold">{withDriver.length}</span>
-            </div>
-            <div className="space-y-3">
-              {withDriver.map(order => <KDSCard key={order.id} order={order} onAction={handleAction} />)}
-              {withDriver.length === 0 && <div className="text-center text-slate-500 py-8">🚗 No orders with driver</div>}
-            </div>
-          </div>
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-bold text-sm uppercase tracking-wider text-emerald-400">Ready</h2>
-              <span className="bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded-full text-xs font-bold">{ready.length}</span>
-            </div>
-            <div className="space-y-3">
-              {ready.map(order => <KDSCard key={order.id} order={order} onAction={handleAction} />)}
-              {processed.slice(0, 3).map(order => <KDSCard key={order.id} order={order} onAction={handleAction} />)}
-              {ready.length === 0 && <div className="text-center text-slate-500 py-8">No orders ready</div>}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {activeTab === 'advanced' && (
-        <div className="p-4 max-w-4xl mx-auto">
-          {advanced.length === 0 && <div className="text-center text-slate-500 py-12">🎉 No advanced orders scheduled</div>}
-          {advanced.map(order => (
-            <div key={order.id} className="bg-slate-800 rounded-xl p-4 border border-purple-500/20 mb-4">
-              <div className="flex items-center justify-between mb-2">
-                <span className="font-mono font-bold">{order.orderNumber}</span>
-                <span className="px-2 py-0.5 rounded text-xs font-medium bg-purple-500/20 text-purple-400">{order.eventType}</span>
-              </div>
-              <div className="text-sm text-purple-400 mb-2">{order.guestCount && `${order.guestCount} guests`} {order.eventDate && `📅 ${new Date(order.eventDate).toLocaleDateString()}`}</div>
-              <div className="text-2xl font-bold mb-2">${order.total.toFixed(2)}</div>
-              <div className="text-xs text-slate-400 mb-2">${order.tip.toFixed(2)} tip</div>
-              <div className="text-sm mb-2">{order.customerName}</div>
-              <div className="space-y-1 mb-3">
-                {order.items.map(item => <div key={item.id} className="text-sm">{item.quantity}x {item.name}</div>)}
-              </div>
-              <div className="text-xs text-slate-500">📍 {order.address}</div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {activeTab === 'earnings' && (
-        <div className="p-4 max-w-4xl mx-auto space-y-4">
-          {[
-            { label: 'Today Revenue', value: `$${todayRevenue.toFixed(2)}`, color: 'text-teal-400' },
-            { label: 'Your Earnings (80%)', value: `$${restaurantEarnings.toFixed(2)}`, color: 'text-emerald-400' },
-            { label: 'Boufet Fee (20%)', value: `$${boufetCommission.toFixed(2)}`, color: 'text-gray-400' },
-            { label: 'Orders Completed', value: `${completedOrders.length}`, color: 'text-blue-400' },
-          ].map(({ label, value, color }) => (
-            <div key={label} className="bg-slate-800 rounded-xl p-4 border border-slate-700 flex items-center justify-between">
-              <span className="text-slate-400 text-sm">{label}</span>
-              <span className={`text-2xl font-bold ${color}`}>{value}</span>
-            </div>
-          ))}
-          <h3 className="font-bold text-lg mt-6 mb-3">Completed Orders Today</h3>
-          {completedOrders.length === 0 && <div className="text-slate-500">No completed orders yet</div>}
-          {completedOrders.map(o => (
-            <div key={o.id} className="bg-slate-800 rounded-xl p-3 border border-slate-700 flex items-center justify-between">
-              <div>
-                <div className="font-mono text-sm">{o.orderNumber}</div>
-                <div className="text-xs text-slate-400">{o.customerName} · {o.items.length} items</div>
-              </div>
-              <div className="text-right">
-                <div className="font-bold">${o.total.toFixed(2)}</div>
-                <div className="text-xs text-emerald-400">${(o.total * 0.80).toFixed(2)} yours</div>
-              </div>
-            </div>
-          ))}
-          {completedOrders.length > 0 && (
-            <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-4 text-center">
-              <div className="text-sm text-emerald-400">Total Your Earnings</div>
-              <div className="text-3xl font-bold text-emerald-400">${restaurantEarnings.toFixed(2)}</div>
-            </div>
-          )}
-          <div className="bg-slate-800 rounded-xl p-4 border border-slate-700">
-            <div className="text-sm text-slate-400 mb-2">vs DoorDash (30% fee)</div>
-            <div className="text-xs text-slate-500">With DoorDash you would keep ${(todayRevenue * 0.70).toFixed(2)}</div>
-            <div className="text-xs text-emerald-400">With Boufet you keep ${restaurantEarnings.toFixed(2)}</div>
-            <div className="text-xs text-emerald-400 mt-1">You saved ${(todayRevenue * 0.10).toFixed(2)} today by using Boufet 🎉</div>
-          </div>
-        </div>
-      )}
-
-      <div className="fixed bottom-0 left-0 right-0 bg-slate-900 border-t border-slate-700 px-3 sm:px-4 py-2 flex items-center justify-between gap-3 text-xs text-slate-500" style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}>
-        <span className="truncate">Last updated: {lastUpdate.toLocaleTimeString()}</span>
-        <span className="hidden lg:inline">boufet.com/r/{slug}/orders · Kitchen Display System</span>
-        <span className="hidden sm:inline">{new Date().toLocaleDateString('en-CA', { weekday: 'long', month: 'long', day: 'numeric' })}</span>
-      </div>
+      </header>
+      {loadErr && <div className="bg-red-600 text-white px-4 py-3 font-bold">
+        {cachedAt ? `OFFLINE — showing orders from ${new Date(cachedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Keep cooking; new orders will appear when the internet is back.` : `Couldn't refresh orders: ${loadErr}`}
+      </div>}
+      <main className="grid gap-4 p-4 md:grid-cols-3">
+        <Col title="New" list={cols.fresh} tone="text-amber-300" empty="No new orders" render={render} />
+        <Col title="Cooking" list={cols.cooking} tone="text-sky-300" empty="Kitchen is clear" render={render} />
+        <Col title="Ready / driver" list={cols.out} tone="text-emerald-300" empty="Nothing waiting" render={render} />
+      </main>
     </div>
   );
 };
