@@ -64,13 +64,13 @@
     </main></div>
     <script type="module" src="/src/main.tsx"></script>
     <script>
-      // Kill any old service worker caches
+      // Kill any old service worker caches, except the kitchen screen's offline helper (kds-sw.js, caches "boufet-kds-*")
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.getRegistrations().then(regs => {
-          regs.forEach(r => r.unregister());
+          regs.forEach(r => { const u = (r.active || r.waiting || r.installing || {}).scriptURL || ''; if (!u.endsWith('/kds-sw.js')) r.unregister(); });
         });
         caches.keys().then(names => {
-          names.forEach(n => caches.delete(n));
+          names.forEach(n => { if (!n.startsWith('boufet-kds-')) caches.delete(n); });
         });
       }
     </script>

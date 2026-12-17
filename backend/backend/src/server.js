@@ -3624,7 +3624,7 @@ app.get("/api/kitchen/orders", kitchenAuth, async (req, res) => {
       AND created_at > NOW() - INTERVAL '18 hours' ORDER BY created_at ASC`, [String(rid)]);
     const all = [...r.rows.map((o) => ({ kind: "delivery", source: "boufet", ...kitchenView(o) })), ...tk.rows.map(ticketView)]
       .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-    res.json({ orders: all, reject_reasons: KITCHEN_REJECT_REASONS.slice(0, 7), prep_choices: PREP_CHOICES, ticket_sources: TICKET_SOURCES });
+    res.json({ orders: all, plan: await kitchenPlanOf(rid), reject_reasons: KITCHEN_REJECT_REASONS.slice(0, 7), prep_choices: PREP_CHOICES, ticket_sources: TICKET_SOURCES });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -3747,7 +3747,20 @@ app.post("/api/orders/:id/reject", kitchenAuth, kitchenReject);
 // A full-service kitchen sees every order on one screen, not only Boufet deliveries. Tickets come from the screen itself
 // ("+ New ticket") or from the restaurant's own POS / other systems with a kitchen API key. They never touch payments or drivers.
 const TICKET_SOURCES = ["dine_in", "takeout", "phone", "other_app", "catering", "room_service"];
+// Plans: "partner" (free with Boufet delivery), "premium" (every order source, POS intake, offline taps), "enterprise" (premium + in-restaurant hub, SLA).
+const KITCHEN_PLANS = ["partner", "premium", "enterprise"];
+const PREMIUM_PLANS = ["premium", "enterprise"];
+const kitchenPlanOf = async (restaurantId) => {
+  const r = await pool.query("SELECT kitchen_plan FROM restaurants WHERE id::text = $1", [String(restaurantId)]).catch(() => ({ rows: [] }));
+  return r.rows[0]?.kitchen_plan || "partner";
+};
+const needPremium = async (restaurantId, res) => {
+  if (PREMIUM_PLANS.includes(await kitchenPlanOf(restaurantId))) return true;
+  res.status(402).json({ error: "Dine-in, takeout, phone and POS tickets are part of Boufet Kitchen Premium. Ask Boufet to upgrade.", code: "PLAN_UPGRADE_REQUIRED" });
+  return false;
+};
 async function ensureTicketTables() {
+  await pool.query(`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS kitchen_plan TEXT NOT NULL DEFAULT 'partner'`);
   await pool.query(`CREATE TABLE IF NOT EXISTS kitchen_tickets (
     id UUID PRIMARY KEY, restaurant_id UUID NOT NULL, source TEXT NOT NULL, label TEXT, guest_name TEXT,
     items JSONB NOT NULL DEFAULT '[]', notes TEXT, allergies TEXT, allergy_checked_at TIMESTAMPTZ,
@@ -3776,7 +3789,12 @@ async function createTicket(restaurantId, body, via) {
   if (!TICKET_SOURCES.includes(source)) return { err: [400, `source must be one of: ${TICKET_SOURCES.join(", ")}`] };
   const items = cleanItems(body?.items);
   if (!items.length) return { err: [400, "Add at least one item."] };
-  const id = uuidv4();
+  // A ticket made offline on the tablet carries its own id, so syncing it twice never makes two tickets.
+  const id = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(body?.id || "")) ? String(body.id).toLowerCase() : uuidv4();
+  if (body?.id) {
+    const had = (await pool.query("SELECT * FROM kitchen_tickets WHERE id = $1", [id])).rows[0];
+    if (had) return String(had.restaurant_id) === String(restaurantId) ? { t: had, existed: true } : { err: [409, "That ticket id is taken."] };
+  }
   const ext = body?.external_ref ? String(body.external_ref).slice(0, 80) : null;
   try {
     const r = await pool.query(`INSERT INTO kitchen_tickets (id, restaurant_id, source, label, guest_name, items, notes, allergies, external_ref, created_via)
@@ -3796,9 +3814,10 @@ app.post("/api/kitchen/tickets", kitchenAuth, async (req, res) => {
   try {
     const rid = req.kitchenRestaurantId || req.body?.restaurant_id;
     if (!rid) return res.status(400).json({ error: "restaurant_id is required." });
-    const { t, err } = await createTicket(String(rid), req.body, req.kitchenWho);
+    if (!(await needPremium(rid, res))) return;
+    const { t, err, existed } = await createTicket(String(rid), req.body, req.kitchenWho);
     if (err) return res.status(err[0]).json({ error: err[1] });
-    res.status(201).json(ticketView(t));
+    res.status(existed ? 200 : 201).json(ticketView(t));
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 // From the restaurant's own POS or ordering system: header X-Kitchen-Key (one key per restaurant, set by an admin).
@@ -3814,6 +3833,7 @@ const kitchenKeyAuth = async (req, res, next) => {
 };
 app.post("/api/kitchen/intake", kitchenKeyAuth, async (req, res) => {
   try {
+    if (!(await needPremium(req.kitchenRestaurantId, res))) return;
     const { t, err } = await createTicket(req.kitchenRestaurantId, req.body, req.kitchenWho);
     if (err) return res.status(err[0]).json({ error: err[1] });
     res.status(201).json({ id: t.id, status: t.status });
@@ -3827,6 +3847,16 @@ app.post("/api/admin/restaurants/:id/kitchen-key", requireRole("admin"), async (
     await pool.query(`INSERT INTO kitchen_api_keys (restaurant_id, key_hash, key_hint) VALUES ($1,$2,$3)
       ON CONFLICT (restaurant_id) DO UPDATE SET key_hash = EXCLUDED.key_hash, key_hint = EXCLUDED.key_hint, created_at = NOW()`, [r.id, await bcrypt.hash(secret, 10), secret.slice(-4)]);
     res.json({ restaurant: r.name, key: `bk_${r.id}_${secret}`, note: "Shown once. Give it to the restaurant's POS provider; a new key replaces this one." });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post("/api/admin/restaurants/:id/kitchen-plan", requireRole("admin"), async (req, res) => {
+  const plan = String(req.body?.plan || "");
+  if (!KITCHEN_PLANS.includes(plan)) return res.status(400).json({ error: `plan must be one of: ${KITCHEN_PLANS.join(", ")}` });
+  try {
+    const r = (await pool.query("UPDATE restaurants SET kitchen_plan = $2 WHERE id::text = $1 RETURNING id, name, kitchen_plan", [req.params.id, plan])).rows[0];
+    if (!r) return res.status(404).json({ error: "Restaurant not found." });
+    console.log(`[KITCHEN PLAN] ${r.name} -> ${plan} by admin ${req.user.id}`);
+    res.json(r);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 const myTicket = async (req) => {

@@ -6,6 +6,9 @@ const API_URL = (import.meta as any).env?.VITE_API_URL || 'https://api.boufet.co
 const TOKEN_KEY = 'boufet_kds_session';
 const CACHE_KEY = 'boufet_kds_last_orders';
 const PREFS_KEY = 'boufet_kds_prefs';
+const PENDING_KEY = 'boufet_kds_pending';
+type Pending = { qid: string; path: string; body?: unknown; at: number };
+const uuid = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => Math.floor(Math.random() * 16).toString(16)));
 
 type Item = { id: string; name: string; quantity: number; special_instructions?: string | null };
 type KOrder = {
@@ -40,6 +43,14 @@ const EN = {
   helpTitle: 'Help', callUs: (p: string) => `Call Boufet: ${p}`, stuck: "Still stuck? We'll call you back.", whatsWrong: "What's wrong?",
   phone: 'Phone number to call back', requestCall: 'Request a call', sent: "Sent. We'll call you shortly.", close: 'Close',
   nothingToRecall: 'Nothing to recall',
+  savedOffline: (n: number) => `${n} tap${n === 1 ? '' : 's'} saved on this tablet. ${n === 1 ? 'It' : 'They'} will sync when the internet is back.`,
+  syncing: (n: number) => `Back online. Syncing ${n} saved tap${n === 1 ? '' : 's'}…`, skipped: (n: number) => `${n} saved tap${n === 1 ? ' was' : 's were'} already done on another screen.`,
+  needsInternet: 'This needs the internet. Try again when it is back.',
+  plan: { partner: 'Partner', premium: 'Premium', enterprise: 'Enterprise' } as Record<string, string>,
+  upTitle: 'Boufet Kitchen Premium', upBody: 'Put every order on one screen and keep working when the internet drops.',
+  upList: ['Dine-in, takeout, phone, catering and room-service tickets', "Orders from your own register or ordering system", 'Served and Recall buttons', 'Offline mode: every tap saved on the tablet and synced later'],
+  upEnt: 'Enterprise adds an in-restaurant hub so every screen and register keeps talking with no internet, plus multi-location reports and a service agreement.',
+  upCta: 'Ask Boufet to upgrade',
   fixes: [['OFFLINE banner', 'Keep cooking from the tickets on screen. Check the Wi-Fi. It reconnects by itself.'],
     ['No chime', 'Tap Sound to On and turn up the tablet volume.'], ['Screen frozen', 'Reload the page. Orders are saved on Boufet.'],
     ['Locked out', 'Too many wrong PINs locks the screen for 15 minutes.'], ['Accept is greyed out', "Read the allergy note and tap \u201cI've read\u201d."],
@@ -65,6 +76,14 @@ const FR: typeof EN = {
   helpTitle: 'Aide', callUs: (p: string) => `Appelez Boufet : ${p}`, stuck: 'Toujours bloqué? On vous rappelle.', whatsWrong: 'Quel est le problème?',
   phone: 'Numéro où vous rappeler', requestCall: 'Demander un appel', sent: 'Envoyé. On vous rappelle sous peu.', close: 'Fermer',
   nothingToRecall: 'Rien à rappeler',
+  savedOffline: (n: number) => `${n} action${n === 1 ? '' : 's'} sauvegardée${n === 1 ? '' : 's'} sur cette tablette. Synchronisation au retour d'Internet.`,
+  syncing: (n: number) => `De retour en ligne. Synchronisation de ${n} action${n === 1 ? '' : 's'}…`, skipped: (n: number) => `${n} action${n === 1 ? ' était' : 's étaient'} déjà faite${n === 1 ? '' : 's'} sur un autre écran.`,
+  needsInternet: "Ceci nécessite Internet. Réessayez à son retour.",
+  plan: { partner: 'Partenaire', premium: 'Premium', enterprise: 'Entreprise' } as Record<string, string>,
+  upTitle: 'Cuisine Boufet Premium', upBody: "Toutes les commandes sur un seul écran, et on continue de travailler quand Internet tombe.",
+  upList: ['Bons sur place, à emporter, téléphone, traiteur et service aux chambres', 'Commandes de votre propre caisse ou système de commande', 'Boutons Servi et Rappeler', "Mode hors ligne : chaque action est sauvegardée sur la tablette et synchronisée ensuite"],
+  upEnt: "Entreprise ajoute un relais sur place pour que les écrans et la caisse continuent de communiquer sans Internet, avec rapports multi-établissements et entente de service.",
+  upCta: 'Demander la mise à niveau à Boufet',
   fixes: [['Bandeau HORS LIGNE', "Continuez avec les bons à l'écran. Vérifiez le Wi-Fi. La connexion revient d'elle-même."],
     ['Pas de son', 'Mettez Son sur Activé et montez le volume de la tablette.'], ['Écran figé', 'Rechargez la page. Les commandes sont sauvegardées chez Boufet.'],
     ['Écran verrouillé', "Trop de NIP erronés bloquent l'écran 15 minutes."], ['Accepter est grisé', "Lisez la note d'allergie et touchez « J'ai lu »."],
@@ -294,7 +313,7 @@ const NewTicketSheet = ({ onClose, act, t, lang, sources }: { onClose: () => voi
   const setItem = (i: number, k: string, v: string | number) => setItems((xs) => xs.map((x, n) => (n === i ? { ...x, [k]: v } : x)));
   const submit = async () => {
     setBusy(true); setErr('');
-    const e = await act('/api/kitchen/tickets', { source, label: label.trim() || null, items: items.filter((i) => i.name.trim()), allergies: allergies.trim() || null, notes: notes.trim() || null });
+    const e = await act('/api/kitchen/tickets', { id: uuid(), source, label: label.trim() || null, items: items.filter((i) => i.name.trim()), allergies: allergies.trim() || null, notes: notes.trim() || null });
     setBusy(false); if (e) setErr(e); else onClose();
   };
   const input = 'min-h-12 rounded-lg bg-[var(--k-bg)] border border-[var(--k-line)] px-3';
@@ -388,6 +407,37 @@ const HelpSheet = ({ onClose, session, t }: { onClose: () => void; session: Sess
   );
 };
 
+const UpgradeSheet = ({ onClose, onHelp, t }: { onClose: () => void; onHelp: () => void; t: typeof EN }) => (
+  <Sheet title={t.upTitle} onClose={onClose} t={t}>
+    <p className="mb-4 text-lg">{t.upBody}</p>
+    <ul className="flex flex-col gap-2 mb-4">{t.upList.map((x) => <li key={x} className="rounded-xl bg-[var(--k-chip)] p-3 font-semibold">✓ {x}</li>)}</ul>
+    <p className="text-[var(--k-muted)] mb-4">{t.upEnt}</p>
+    <button onClick={onHelp} className={`${btn} w-full bg-[var(--k-accent)] text-[var(--k-on-accent)]`}>{t.upCta}</button>
+  </Sheet>
+);
+
+// What a saved tap does to the screen right away, before the server hears about it.
+const applyLocal = (list: KOrder[], path: string, body: any): KOrder[] => {
+  const now = Date.now();
+  if (path === '/api/kitchen/tickets') {
+    const items = (body.items || []).map((i: any, n: number) => ({ id: `${body.id}-${n}`, name: i.name, quantity: i.quantity || 1, special_instructions: i.note || null }));
+    return [...list, { kind: 'ticket', source: body.source, label: body.label, id: body.id, status: 'incoming', created_at: new Date(now).toISOString(), customer_name: body.label || '',
+      delivery_type: body.source, special_instructions: body.notes, allergies: body.allergies, allergy_flags: body.allergies ? ['allergy (see note)'] : [], items } as KOrder];
+  }
+  const m = /\/api\/kitchen\/(?:orders|tickets)\/([^/]+)\/([a-z-]+)$/.exec(path);
+  if (!m) return list;
+  const [, id, action] = m;
+  if (['done', 'reject', 'cancel'].includes(action)) return list.filter((o) => o.id !== id);
+  return list.map((o) => {
+    if (o.id !== id) return o;
+    if (action === 'allergy-checked') return { ...o, allergy_checked_at: new Date(now).toISOString() };
+    if (action === 'accept') return { ...o, status: 'preparing', prep_minutes: body.prep_minutes, accepted_at: new Date(now).toISOString(), ready_by: new Date(now + body.prep_minutes * 60000).toISOString() };
+    if (action === 'more-time') return { ...o, prep_minutes: (o.prep_minutes || 0) + body.minutes, ready_by: new Date(Math.max(new Date(o.ready_by || now).getTime(), now) + body.minutes * 60000).toISOString() };
+    if (action === 'ready') return { ...o, status: 'ready' };
+    return o;
+  });
+};
+
 // ---------------- kitchen screen ----------------
 export const RestaurantKDS = () => {
   useParams(); // /kds/:slug still opens this; the PIN decides which restaurant
@@ -401,7 +451,13 @@ export const RestaurantKDS = () => {
   const [prepChoices, setPrep] = useState<number[]>([10, 15, 20, 30, 45]);
   const [sources, setSources] = useState<string[]>(['dine_in', 'takeout', 'phone', 'other_app', 'catering', 'room_service']);
   const [filter, setFilter] = useState<string>('all');
-  const [sheet, setSheet] = useState<'' | 'new' | 'soldout' | 'help'>('');
+  const [sheet, setSheet] = useState<'' | 'new' | 'soldout' | 'help' | 'upgrade'>('');
+  const [plan, setPlan] = useState<string>(() => store.get<string>('boufet_kds_plan', 'partner'));
+  const [pending, setPending] = useState<Pending[]>(() => store.get<Pending[]>(PENDING_KEY, []));
+  const pendingRef = useRef(pending); pendingRef.current = pending;
+  const flushing = useRef(false);
+  const premium = plan === 'premium' || plan === 'enterprise';
+  const savePending = (q: Pending[]) => { store.set(PENDING_KEY, q.length ? q : null); setPending(q); };
   const [online, setOnline] = useState(false);
   const [loadErr, setLoadErr] = useState('');
   const [cachedAt, setCachedAt] = useState<number | null>(null);
@@ -414,9 +470,31 @@ export const RestaurantKDS = () => {
 
   const signOut = useCallback(() => { store.set(TOKEN_KEY, null); setSession(null); setOrders([]); known.current = new Set(); loaded.current = false; }, []);
 
+  // Send taps saved while offline, oldest first. Stops at the first network error and tries again on the next refresh.
+  const flush = useCallback(async () => {
+    if (!session || flushing.current || !pendingRef.current.length) return;
+    flushing.current = true; let skipped = 0;
+    try {
+      setToast(t.syncing(pendingRef.current.length));
+      while (pendingRef.current.length) {
+        const p = pendingRef.current[0];
+        let r: Response;
+        try { r = await fetch(`${API_URL}${p.path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` }, body: JSON.stringify(p.body || {}) }); }
+        catch { break; }
+        if (r.status >= 500) break;
+        if (!r.ok) skipped += 1;   // already done on another screen, or no longer possible
+        savePending(pendingRef.current.slice(1));
+      }
+    } finally {
+      flushing.current = false;
+      setToast(skipped ? t.skipped(skipped) : ''); if (skipped) setTimeout(() => setToast(''), 4000);
+    }
+  }, [session, t]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const load = useCallback(async () => {
     if (!session) return;
     try {
+      if (pendingRef.current.length) await flush();
       const r = await fetch(`${API_URL}/api/kitchen/orders`, { headers: { Authorization: `Bearer ${session.token}` } });
       if (r.status === 401 || r.status === 403) { signOut(); return; }
       const d = await r.json();
@@ -429,15 +507,17 @@ export const RestaurantKDS = () => {
       const showing = list.filter((o) => NEW.includes(o.status) && !reported.current.has(o.id)).map((o) => o.id);
       if (showing.length) fetch(`${API_URL}/api/kitchen/seen`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` }, body: JSON.stringify({ order_ids: showing }) })
         .then((x) => { if (x.ok) showing.forEach((id) => reported.current.add(id)); }).catch(() => {});
-      store.set(CACHE_KEY, { at: Date.now(), orders: list });
-      setOrders(list); setReasons(d.reject_reasons || []); if (d.prep_choices) setPrep(d.prep_choices); if (d.ticket_sources) setSources(d.ticket_sources);
+      const view = pendingRef.current.reduce((acc, p) => applyLocal(acc, p.path, p.body), list);   // taps still waiting to sync
+      store.set(CACHE_KEY, { at: Date.now(), orders: view });
+      if (d.plan) { setPlan(d.plan); store.set('boufet_kds_plan', d.plan); }
+      setOrders(view); setReasons(d.reject_reasons || []); if (d.prep_choices) setPrep(d.prep_choices); if (d.ticket_sources) setSources(d.ticket_sources);
       setLoadErr(''); setCachedAt(null);
     } catch (e: any) {
       setLoadErr(e.message || 'error');
       const c = store.get<{ at: number; orders: KOrder[] } | null>(CACHE_KEY, null);
       if (c?.orders) { setOrders((prev) => (prev.length ? prev : c.orders)); setCachedAt(c.at); }
     }
-  }, [session, signOut]);
+  }, [session, signOut, flush]);
 
   useEffect(() => {
     if (!session) return;
@@ -457,14 +537,37 @@ export const RestaurantKDS = () => {
     try {
       const r = await fetch(`${API_URL}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` }, body: JSON.stringify(body || {}) });
       const d = await r.json().catch(() => ({}));
+      if (r.status === 402) { setSheet('upgrade'); return d.error || 'Premium'; }
       await load();
       return r.ok ? null : (d.error || `Error ${r.status}`);
-    } catch { return t.noConnTry; }
-  }, [session, load, t]);
+    } catch {
+      // No internet. Premium kitchens keep working: the tap is saved on this tablet and synced later.
+      if (!premium || !/^\/api\/kitchen\//.test(path) || path.endsWith('/recall')) return premium ? t.needsInternet : t.noConnTry;
+      const q = [...pendingRef.current, { qid: uuid(), path, body, at: Date.now() }];
+      savePending(q);
+      setOrders((xs) => { const v = applyLocal(xs, path, body); store.set(CACHE_KEY, { at: Date.now(), orders: v }); return v; });
+      setLoadErr((e) => e || 'offline');
+      return null;
+    }
+  }, [session, load, t, premium]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Keep the screen openable offline: save this page and its files on the tablet.
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.register('/kds-sw.js', { scope: '/' }).then(() => navigator.serviceWorker.ready).then((reg) => {
+      const urls = performance.getEntriesByType('resource').map((e) => e.name);
+      reg.active?.postMessage({ type: 'kds-cache', shell: location.pathname, urls });
+    }).catch(() => {});
+    const back = () => load();
+    window.addEventListener('online', back);
+    return () => window.removeEventListener('online', back);
+  }, [load]);
 
   const recall = async () => {
     if (!session) return;
-    const last = await fetch(`${API_URL}/api/kitchen/tickets/last-done`, { headers: { Authorization: `Bearer ${session.token}` } }).then((r) => r.json()).catch(() => null);
+    if (!premium) { setSheet('upgrade'); return; }
+    const last = await fetch(`${API_URL}/api/kitchen/tickets/last-done`, { headers: { Authorization: `Bearer ${session.token}` } }).then((r) => r.json()).catch(() => 'offline');
+    if (last === 'offline') { setToast(t.needsInternet); setTimeout(() => setToast(''), 2500); return; }
     if (!last?.id) { setToast(t.nothingToRecall); setTimeout(() => setToast(''), 2500); return; }
     await act(`/api/kitchen/tickets/${last.id}/recall`);
   };
@@ -492,13 +595,14 @@ export const RestaurantKDS = () => {
           <div className="h-10 w-10 rounded-xl bg-[var(--k-accent)] ring-2 ring-white/30 flex items-center justify-center font-black text-[var(--k-on-accent)]">B</div>
           <div className="min-w-0">
             <div className="font-black text-lg truncate">{session.name}</div>
-            <div className={`text-xs font-semibold ${online ? 'text-emerald-300' : 'text-red-300'}`}>● {online ? t.live : t.reconnecting}</div>
+            <div className="text-xs font-semibold flex gap-2 items-center"><span className={online && !loadErr ? 'text-emerald-300' : 'text-red-300'}>● {online && !loadErr ? t.live : t.reconnecting}</span>
+              <span className="rounded-full bg-black/25 px-2 py-0.5 uppercase tracking-wide">{t.plan[plan] || plan}</span></div>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
           {lateCount > 0 && <span className="rounded-full bg-red-600 text-white px-3 py-1 font-bold">{lateCount} {t.late}</span>}
           <span className="text-2xl font-black tabular-nums">{clock(now)}</span>
-          <button onClick={() => setSheet('new')} className="min-h-11 rounded-lg px-3 font-black bg-[var(--k-accent)] text-[var(--k-on-accent)] ring-1 ring-white/40">{t.newTicket}</button>
+          <button onClick={() => setSheet(premium ? 'new' : 'upgrade')} className="min-h-11 rounded-lg px-3 font-black bg-[var(--k-accent)] text-[var(--k-on-accent)] ring-1 ring-white/40">{t.newTicket}</button>
           <button onClick={recall} className={hb}>↶ {t.recall}</button>
           <button onClick={() => setSheet('soldout')} className={hb}>{t.menu}</button>
           <button onClick={() => setPref({ sound: !prefs.sound })} className={hb}>{prefs.sound ? '🔔' : '🔕'} {t.sound}: {prefs.sound ? t.on : t.off}</button>
@@ -508,7 +612,8 @@ export const RestaurantKDS = () => {
           <button onClick={signOut} className={hb}>{t.signOut}</button>
         </div>
       </header>
-      {loadErr && <div className="bg-red-600 text-white px-4 py-3 font-bold">{cachedAt ? t.offline(clock(cachedAt)) : `${t.cantRefresh}: ${loadErr}`}</div>}
+      {loadErr && <div className="bg-red-600 text-white px-4 py-3 font-bold">{cachedAt || pending.length ? t.offline(clock(cachedAt || Date.now())) : `${t.cantRefresh}: ${loadErr}`}</div>}
+      {pending.length > 0 && <div className="bg-amber-400 text-slate-950 px-4 py-2 font-bold">💾 {t.savedOffline(pending.length)}</div>}
       {present.length > 1 && (
         <nav className="flex flex-wrap gap-2 px-4 pt-3">
           {['all', ...present].map((s) => (
@@ -527,6 +632,7 @@ export const RestaurantKDS = () => {
       {sheet === 'new' && <NewTicketSheet onClose={() => setSheet('')} act={act} t={t} lang={prefs.lang} sources={sources} />}
       {sheet === 'soldout' && <SoldOutSheet onClose={() => setSheet('')} session={session} t={t} />}
       {sheet === 'help' && <HelpSheet onClose={() => setSheet('')} session={session} t={t} />}
+      {sheet === 'upgrade' && <UpgradeSheet onClose={() => setSheet('')} onHelp={() => setSheet('help')} t={t} />}
     </div>
   );
 };

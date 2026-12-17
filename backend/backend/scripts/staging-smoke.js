@@ -1,6 +1,7 @@
 // STAGING ONLY. End-to-end smoke test over HTTP against a staging API.
 // Usage: BASE_URL=https://<staging-api> STAGING_ADMIN_EMAIL=... STAGING_ADMIN_PASSWORD=... node scripts/staging-smoke.js
 // Refuses to run against the live API.
+import crypto from "node:crypto";
 const BASE = String(process.env.BASE_URL || "").replace(/\/+$/, "");
 if (!BASE || /api\.boufet\.com/i.test(BASE)) { console.error("[SMOKE] REFUSED: set BASE_URL to the STAGING API (never api.boufet.com)."); process.exit(1); }
 const BC_R = "11111111-1111-4111-8111-111111111111", BC_M = "22222222-2222-4222-8222-222222222222";
@@ -245,6 +246,19 @@ const mItem = (Array.isArray(menu.b) ? menu.b : menu.b?.items || [])[0];
 const so = mItem ? await call("POST", `/api/kds/menu/${mItem.id}/availability`, { available: false }, kt) : { s: 0 };
 if (mItem) await call("POST", `/api/kds/menu/${mItem.id}/availability`, { available: true }, kt);
 ok("Sold-out switch works from the kitchen screen", so.s === 200 && so.b?.is_available === false, `${so.s}`);
+// Plans and offline sync
+const planFeed = await call("GET", "/api/kitchen/orders", null, kt);
+ok("Plans: the kitchen screen knows its plan", planFeed.b?.plan === "premium", planFeed.b?.plan);
+await call("POST", `/api/admin/restaurants/${BC_R}/kitchen-plan`, { plan: "partner" }, admin.token);
+const gated = await call("POST", "/api/kitchen/tickets", { source: "takeout", items: [{ name: "Fries" }] }, kt);
+await call("POST", `/api/admin/restaurants/${BC_R}/kitchen-plan`, { plan: "premium" }, admin.token);
+ok("Plans: free partner plan gets an upgrade message for restaurant tickets", gated.s === 402 && gated.b?.code === "PLAN_UPGRADE_REQUIRED", `${gated.s}`);
+ok("Plans: customers can't change a plan", (await call("POST", `/api/admin/restaurants/${BC_R}/kitchen-plan`, { plan: "enterprise" }, cust.token)).s === 403);
+const offId = crypto.randomUUID();
+const off1 = await call("POST", "/api/kitchen/tickets", { id: offId, source: "phone", label: "Offline phone order", items: [{ name: "Wings", quantity: 2 }] }, kt);
+const off2 = await call("POST", "/api/kitchen/tickets", { id: offId, source: "phone", label: "Offline phone order", items: [{ name: "Wings", quantity: 2 }] }, kt);
+const offCount = (await call("GET", "/api/kitchen/orders", null, kt)).b?.orders?.filter((o) => o.id === offId).length;
+ok("Offline: a ticket made offline syncs once, even if the tablet sends it twice", off1.s === 201 && off2.s === 200 && offCount === 1, `${off1.s} ${off2.s} ${offCount}`);
 const denied = await call("GET", "/api/biz/prospects", null, cust.token);
 ok("Customers can't open the Business Hub", denied.s === 403);
 const fp = await call("POST", "/api/auth/forgot-password", { email: drivers[0].email });

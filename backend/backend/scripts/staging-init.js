@@ -77,6 +77,9 @@ try {
     const kdsHash = await bcrypt.hash(process.env.STAGING_KDS_PIN || "246813", 10);
     await pool.query(`INSERT INTO kds_pins (restaurant_id, pin_hash) VALUES ($1,$2)
                       ON CONFLICT (restaurant_id) DO UPDATE SET pin_hash = EXCLUDED.pin_hash`, ["11111111-1111-4111-8111-111111111111", kdsHash]);
+    // The BC test kitchen is on Premium (every order source); the AB one stays on the free partner plan.
+    await pool.query(`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS kitchen_plan TEXT NOT NULL DEFAULT 'partner'`);
+    await pool.query(`UPDATE restaurants SET kitchen_plan = 'premium' WHERE id = $1`, ["11111111-1111-4111-8111-111111111111"]);
     console.log("[STAGING-INIT] test restaurants ready (BC and AB)");
   }
 } catch (err) { die(err.message); } finally { await pool.end().catch(() => {}); }
