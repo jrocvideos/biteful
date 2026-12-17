@@ -2628,6 +2628,19 @@ app.get("/api/drivers/me/tier", auth, async (req, res) => {
 // Where every dollar went, for a period: what customers paid → tax (to government) → tips (to drivers) →
 // restaurants → driver pay → card fees → Boufet's gross → sales commissions → monthly costs (Railway, Supabase,
 // HostGator, …) → Boufet's net. Monthly costs are edited by an admin and every change is logged.
+async function ensureKdsHelpTable() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS kds_help_requests (
+    id UUID PRIMARY KEY,
+    restaurant_id UUID REFERENCES restaurants(id) ON DELETE SET NULL,
+    topic VARCHAR(100) NOT NULL,
+    details TEXT,
+    callback_phone VARCHAR(40) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'open',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    resolved_at TIMESTAMPTZ
+  )`);
+}
+
 async function ensureKdsPinsTable() {
   await pool.query(`CREATE TABLE IF NOT EXISTS kds_pins (
     restaurant_id UUID PRIMARY KEY REFERENCES restaurants(id) ON DELETE CASCADE,
@@ -3514,9 +3527,46 @@ app.get("/api/kds/me", kdsAuth, async (req, res) => {
   res.json({
     restaurant: r.rows[0] || null,
     support_phone: process.env.BOUFET_SUPPORT_PHONE || null,
-    // Voice help from Boufet's AI kitchen-support assistant (it says it's an AI and takes a callback number for anything it can't fix).
-    support_url: process.env.BOUFET_SUPPORT_AGENT_URL || "https://elevenlabs.io/app/talk-to?agent_id=agent_9601ma137x7mfv794fm3zz9c68ne",
   });
+});
+
+// Built-in help: when the kitchen screen's step-by-step fixes don't work, the restaurant asks for a callback.
+app.post("/api/kds/help-request", kdsAuth, async (req, res) => {
+  const clean = (v, max) => String(v ?? "").trim().slice(0, max);
+  const topic = clean(req.body.topic, 100), details = clean(req.body.details, 1000), phone = clean(req.body.callback_phone, 40);
+  if (!topic || !/[0-9]{7,}/.test(phone.replace(/\D/g, ""))) return res.status(400).json({ error: "Add a phone number we can call back" });
+  try {
+    const r = await pool.query("SELECT name FROM restaurants WHERE id = $1", [req.kds.restaurant_id]);
+    const name = r.rows[0]?.name || "A restaurant";
+    const id = uuidv4();
+    await pool.query(
+      "INSERT INTO kds_help_requests (id, restaurant_id, topic, details, callback_phone) VALUES ($1,$2,$3,$4,$5)",
+      [id, req.kds.restaurant_id, topic, details, phone]
+    );
+    io.to("cgo").emit("kds_help", { id, restaurant_name: name, topic, details, callback_phone: phone, created_at: new Date().toISOString() });
+    sendEmail({
+      from: MAIL_FROM,
+      to: process.env.OPS_EMAIL || "friendlyconcierge@protonmail.com",
+      subject: `Kitchen help needed: ${name} (${topic})`.slice(0, 150),
+      html: `<p><b>${escapeHtml(name)}</b> needs help with: <b>${escapeHtml(topic)}</b></p><p>${escapeHtml(details) || "(no details)"}</p><p>Call back: <b>${escapeHtml(phone)}</b></p>`,
+    }).catch(e => console.error("[KDS HELP] email failed:", e.message));
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: "Couldn't send. Try again in a minute." }); }
+});
+
+app.get("/api/admin/kds-help", auth, async (req, res) => {
+  if (req.user.role !== "admin") return res.status(403).json({ error: "Admins only" });
+  const r = await pool.query(
+    `SELECT h.*, r.name AS restaurant_name FROM kds_help_requests h LEFT JOIN restaurants r ON r.id = h.restaurant_id
+     ORDER BY (h.status = 'open') DESC, h.created_at DESC LIMIT 50`
+  ).catch(() => ({ rows: [] }));
+  res.json(r.rows);
+});
+
+app.post("/api/admin/kds-help/:id/resolve", auth, async (req, res) => {
+  if (req.user.role !== "admin") return res.status(403).json({ error: "Admins only" });
+  await pool.query("UPDATE kds_help_requests SET status = 'resolved', resolved_at = NOW() WHERE id = $1", [req.params.id]).catch(() => {});
+  res.json({ ok: true });
 });
 
 // Menu with sold-out switches.
@@ -3747,6 +3797,7 @@ runStartupSafely({
     await ensureMoneyTables();
     await ensureRestaurantApplicationsTable();
     await ensureKdsPinsTable();
+    await ensureKdsHelpTable();
     await ensureShopDeliverTables(pool);
   },
   backfill: fixDriverTipShare,

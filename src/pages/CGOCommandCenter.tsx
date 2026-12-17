@@ -112,6 +112,39 @@ const isRevenueOrder = (o: Order): boolean => !!REVENUE_STATUSES[o.status];
 
 // ─── SUPERIOR CGO DASHBOARD ───
 
+// Callback requests sent from kitchen screens when the built-in help didn't fix the problem.
+const KdsHelpPanel = () => {
+  const [rows, setRows] = useState<any[]>([]);
+  const headers = { Authorization: `Bearer ${localStorage.getItem('boufet_token') || ''}`, 'Content-Type': 'application/json' };
+  const load = () => fetch(`${API_URL}/api/admin/kds-help`, { headers }).then(r => r.ok ? r.json() : []).then(d => setRows(Array.isArray(d) ? d : [])).catch(() => {});
+  useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, []);
+  const resolve = async (id: string) => { await fetch(`${API_URL}/api/admin/kds-help/${id}/resolve`, { method: 'POST', headers }).catch(() => {}); load(); };
+  const open = rows.filter(r => r.status === 'open');
+  return (
+    <div className="px-4 pt-4 max-w-7xl mx-auto">
+      <div className={`rounded-xl p-4 border ${open.length ? 'bg-red-950/40 border-red-700/50' : 'bg-slate-800 border-slate-700'}`}>
+        <h3 className="font-bold mb-1">Kitchen help requests {open.length ? <span className="ml-2 px-2 py-0.5 rounded-full bg-red-500 text-white text-xs">{open.length} open</span> : null}</h3>
+        <p className="text-xs text-slate-400 mb-3">Sent from a kitchen screen when the built-in fixes didn't work. Call them back, then mark it done.</p>
+        {rows.length === 0 ? <p className="text-sm text-slate-500">No requests yet.</p> : (
+          <div className="space-y-2">
+            {rows.slice(0, 10).map(r => (
+              <div key={r.id} className={`flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg p-3 ${r.status === 'open' ? 'bg-slate-900' : 'bg-slate-900/40 opacity-60'}`}>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-semibold">{r.restaurant_name || 'Restaurant'} · {r.topic}</p>
+                  {r.details ? <p className="text-xs text-slate-400 truncate">{r.details}</p> : null}
+                  <p className="text-xs text-slate-500">{new Date(r.created_at).toLocaleString()}</p>
+                </div>
+                <a href={`tel:${String(r.callback_phone).replace(/[^+\d]/g, '')}`} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-sm font-semibold text-center">Call {r.callback_phone}</a>
+                {r.status === 'open' ? <button onClick={() => resolve(r.id)} className="px-3 py-1.5 rounded-lg bg-slate-700 text-sm">Mark done</button> : <span className="text-xs text-slate-500">Done</span>}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
 // Admins give each restaurant its own 6-digit kitchen screen PIN.
 const KdsPinPanel = () => {
   const [list, setList] = useState<{ id: string; name: string }[]>([]);
@@ -769,6 +802,7 @@ function CGOInner() {
       )}
 
       {/* ─── RESTAURANTS TAB ─── */}
+      {activeTab === 'restaurants' && <KdsHelpPanel />}
       {activeTab === 'restaurants' && <KdsPinPanel />}
       {activeTab === 'restaurants' && (
         <div className="p-4 max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
