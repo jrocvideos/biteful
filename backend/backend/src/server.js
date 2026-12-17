@@ -8,6 +8,17 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { v4 as uuidv4 } from "uuid";
 import crypto from "crypto";
+// Allowed browser origins. Outside production only, CORS_EXTRA_ORIGINS may add more (comma-separated; a leading "*." allows
+// any subdomain, e.g. "*.vercel.app" for preview links of the staging demo). Production ignores it.
+function corsOrigin(list) {
+  const extra = process.env.APP_ENV && process.env.APP_ENV !== "production" ? String(process.env.CORS_EXTRA_ORIGINS || "").split(",").map((x) => x.trim()).filter(Boolean) : [];
+  if (!extra.length) return list;
+  return (origin, cb) => {
+    if (!origin || list.includes(origin)) return cb(null, true);
+    const ok = extra.some((e) => (e.startsWith("*.") ? /^https:\/\/[a-z0-9-]+\./i.test(origin) && origin.toLowerCase().endsWith(e.slice(1).toLowerCase()) : e === origin));
+    cb(null, ok);
+  };
+}
 import Stripe from "stripe";
 import nodemailer from "nodemailer";
 import { createServer } from "http";
@@ -29,7 +40,7 @@ const { Pool } = pkg;
 const app = express();
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
-  cors: { origin: ["https://boufet-kds-app.vercel.app", "https://boufet-kds-standalone.vercel.app", "https://biteful.vercel.app", "https://boufet.com", "https://www.boufet.com", "http://localhost:5173", "https://localhost", "capacitor://localhost", "https://boufet-driver-standalone.vercel.app"], methods: ["GET", "POST"], credentials: true },
+  cors: { origin: corsOrigin(["https://boufet-kds-app.vercel.app", "https://boufet-kds-standalone.vercel.app", "https://biteful.vercel.app", "https://boufet.com", "https://www.boufet.com", "http://localhost:5173", "https://localhost", "capacitor://localhost", "https://boufet-driver-standalone.vercel.app"]), methods: ["GET", "POST"], credentials: true },
   transports: ["polling", "websocket"],
   allowEIO3: true,
   pingTimeout: 20000,
@@ -185,7 +196,7 @@ const pool = new Pool({
   ssl: process.env.NODE_ENV === "production" ? { rejectUnauthorized: false } : false,
 });
 
-app.use(cors({ origin: ["https://boufet-kds-app.vercel.app", "https://boufet-kds-standalone.vercel.app", "https://biteful.vercel.app", "https://boufet.com", "https://www.boufet.com", "http://localhost:5173", "https://localhost", "capacitor://localhost", "http://localhost:19006", "https://boufet-driver-standalone.vercel.app"], credentials: true }));
+app.use(cors({ origin: corsOrigin(["https://boufet-kds-app.vercel.app", "https://boufet-kds-standalone.vercel.app", "https://biteful.vercel.app", "https://boufet.com", "https://www.boufet.com", "http://localhost:5173", "https://localhost", "capacitor://localhost", "http://localhost:19006", "https://boufet-driver-standalone.vercel.app"]), credentials: true }));
 app.use(express.json());
 
 // Auth middleware
@@ -3544,16 +3555,19 @@ const KITCHEN_REJECT_REASONS = ["Item unavailable", "Out of ingredients", "Kitch
 const PREP_CHOICES = [5, 10, 15, 20, 25, 30, 45, 60];
 const KITCHEN_NEW = ["pending_payment", "incoming", "paid", "confirmed"];
 const KITCHEN_ACTIVE = [...KITCHEN_NEW, "preparing", "ready", "ready_for_pickup", "driver_assigned", "picked_up", "out_for_delivery", "arrived"];
-// Common allergens (Health Canada's priority list). Matched in checkout allergy notes and item instructions.
-const ALLERGENS = [["peanut", /peanut/i], ["tree nuts", /\b(tree ?nuts?|nuts?|almond|cashew|walnut|pecan|hazelnut|pistachio)\b/i],
-  ["milk / dairy", /\b(milk|dairy|lactose|cheese|butter|cream)\b/i], ["egg", /\beggs?\b/i], ["wheat / gluten", /\b(gluten|wheat|celiac|coeliac)\b/i],
-  ["soy", /\bsoy/i], ["sesame", /sesame/i], ["fish", /\bfish\b/i], ["shellfish", /\b(shellfish|shrimp|prawn|crab|lobster|clam|mussel|oyster|scallop)\b/i],
-  ["mustard", /mustard/i], ["sulphites", /sulph|sulfite/i]];
+// Common allergens (Health Canada's priority list), matched in English and French in checkout notes, ticket notes and item instructions.
+const ALLERGENS = [["peanut", /peanut|arachide|cacahu[eè]te/i],
+  ["tree nuts", /\b(tree ?nuts?|nuts?|almonds?|cashews?|walnuts?|pecans?|hazelnuts?|pistachios?|noix|amandes?|noisettes?|pistaches?)\b/i],
+  ["milk / dairy", /\b(milk|dairy|lactose|cheese|butter|cream|lait|laitiers?|fromages?|beurre|cr[eè]me)\b/i],
+  ["egg", /\beggs?\b|(?:oe|œ)ufs?/i], ["wheat / gluten", /\b(gluten|wheat|celiac|coeliac|bl[eé]|c[eé]liaque)\b/i],
+  ["soy", /\bsoy|\bsoja/i], ["sesame", /s[eé]same/i], ["fish", /\b(fish|poissons?)\b/i],
+  ["shellfish", /\b(shellfish|shrimps?|prawns?|crabs?|lobsters?|clams?|mussels?|oysters?|scallops?|fruits de mer|crustac[eé]s?|crevettes?|homards?|moules?|hu[iî]tres?|p[eé]toncles?|palourdes?)\b/i],
+  ["mustard", /mustard|moutarde/i], ["sulphites", /sulph|sulfite/i]];
 const allergyFlags = (...texts) => {
   const t = texts.filter(Boolean).join(" \n ");
   if (!t) return [];
   const flags = ALLERGENS.filter(([, re]) => re.test(t)).map(([n]) => n);
-  if (!flags.length && /allerg|anaphyla|epipen/i.test(t)) flags.push("allergy (see note)");
+  if (!flags.length && /allerg|anaphyla|epipen|[eé]pip[eé]n/i.test(t)) flags.push("allergy (see note)");
   return flags;
 };
 async function ensureKitchenTables() {
@@ -3606,7 +3620,11 @@ app.get("/api/kitchen/orders", kitchenAuth, async (req, res) => {
        FROM orders o LEFT JOIN users u ON u.id = o.customer_id LEFT JOIN order_items oi ON oi.order_id = o.id LEFT JOIN menu_items mi ON mi.id = oi.menu_item_id
        WHERE o.restaurant_id::text = $1 AND o.status = ANY($2) AND o.created_at > NOW() - INTERVAL '18 hours'
        GROUP BY o.id, u.first_name, u.last_name ORDER BY o.created_at ASC`, [String(rid), KITCHEN_ACTIVE]);
-    res.json({ orders: r.rows.map(kitchenView), reject_reasons: KITCHEN_REJECT_REASONS.slice(0, 7), prep_choices: PREP_CHOICES });
+    const tk = await pool.query(`SELECT * FROM kitchen_tickets WHERE restaurant_id::text = $1 AND status IN ('new','preparing','ready')
+      AND created_at > NOW() - INTERVAL '18 hours' ORDER BY created_at ASC`, [String(rid)]);
+    const all = [...r.rows.map((o) => ({ kind: "delivery", source: "boufet", ...kitchenView(o) })), ...tk.rows.map(ticketView)]
+      .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+    res.json({ orders: all, reject_reasons: KITCHEN_REJECT_REASONS.slice(0, 7), prep_choices: PREP_CHOICES, ticket_sources: TICKET_SOURCES });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -3618,7 +3636,9 @@ app.post("/api/kitchen/seen", kitchenAuth, async (req, res) => {
     if (!ids.length) return res.json({ seen: 0 });
     const r = await pool.query(`UPDATE orders SET kitchen_seen_at = NOW() WHERE id::text = ANY($1) AND kitchen_seen_at IS NULL
       ${req.kitchenRestaurantId ? "AND restaurant_id::text = $2" : ""} RETURNING id`, req.kitchenRestaurantId ? [ids, req.kitchenRestaurantId] : [ids]);
-    res.json({ seen: r.rowCount });
+    const t = await pool.query(`UPDATE kitchen_tickets SET kitchen_seen_at = NOW() WHERE id::text = ANY($1) AND kitchen_seen_at IS NULL
+      ${req.kitchenRestaurantId ? "AND restaurant_id::text = $2" : ""}`, req.kitchenRestaurantId ? [ids, req.kitchenRestaurantId] : [ids]);
+    res.json({ seen: r.rowCount + t.rowCount });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 const kitchenWatchdog = async () => {
@@ -3722,6 +3742,147 @@ const kitchenReject = async (req, res) => {
 app.post("/api/kitchen/orders/:id/reject", kitchenAuth, kitchenReject);
 // Old reject address: same rules, now needs the kitchen sign-in.
 app.post("/api/orders/:id/reject", kitchenAuth, kitchenReject);
+
+// ==================== RESTAURANT TICKETS (dine-in, takeout, phone, other delivery apps) ====================
+// A full-service kitchen sees every order on one screen, not only Boufet deliveries. Tickets come from the screen itself
+// ("+ New ticket") or from the restaurant's own POS / other systems with a kitchen API key. They never touch payments or drivers.
+const TICKET_SOURCES = ["dine_in", "takeout", "phone", "other_app", "catering", "room_service"];
+async function ensureTicketTables() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS kitchen_tickets (
+    id UUID PRIMARY KEY, restaurant_id UUID NOT NULL, source TEXT NOT NULL, label TEXT, guest_name TEXT,
+    items JSONB NOT NULL DEFAULT '[]', notes TEXT, allergies TEXT, allergy_checked_at TIMESTAMPTZ,
+    status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','preparing','ready','done','cancelled')),
+    prep_minutes INTEGER, ready_by TIMESTAMPTZ, accepted_at TIMESTAMPTZ, ready_at TIMESTAMPTZ, done_at TIMESTAMPTZ,
+    cancel_reason TEXT, external_ref TEXT, created_via TEXT, kitchen_seen_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS kitchen_tickets_open ON kitchen_tickets (restaurant_id, status, created_at)`);
+  await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS kitchen_tickets_ext ON kitchen_tickets (restaurant_id, external_ref) WHERE external_ref IS NOT NULL`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS kitchen_api_keys (
+    restaurant_id UUID PRIMARY KEY, key_hash TEXT NOT NULL, key_hint TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+}
+const cleanItems = (raw) => (Array.isArray(raw) ? raw : []).slice(0, 60).map((i) => ({
+  name: String(i?.name || "").trim().slice(0, 120), quantity: Math.max(1, Math.min(99, parseInt(i?.quantity, 10) || 1)),
+  special_instructions: i?.note || i?.special_instructions ? String(i.note || i.special_instructions).trim().slice(0, 200) : null,
+})).filter((i) => i.name);
+const ticketView = (t) => {
+  const items = (t.items || []).map((i, n) => ({ id: `${t.id}-${n}`, ...i }));
+  return { kind: "ticket", id: t.id, source: t.source, label: t.label, status: t.status === "new" ? "incoming" : t.status,
+    created_at: t.created_at, accepted_at: t.accepted_at, customer_name: t.guest_name || t.label || "Guest", total: 0, tip: 0,
+    delivery_type: t.source, special_instructions: t.notes, allergies: t.allergies,
+    allergy_flags: allergyFlags(t.allergies, t.notes, ...items.map((i) => i.special_instructions)), allergy_checked_at: t.allergy_checked_at,
+    prep_minutes: t.prep_minutes, ready_by: t.ready_by, done_at: t.done_at, items };
+};
+async function createTicket(restaurantId, body, via) {
+  const source = String(body?.source || "");
+  if (!TICKET_SOURCES.includes(source)) return { err: [400, `source must be one of: ${TICKET_SOURCES.join(", ")}`] };
+  const items = cleanItems(body?.items);
+  if (!items.length) return { err: [400, "Add at least one item."] };
+  const id = uuidv4();
+  const ext = body?.external_ref ? String(body.external_ref).slice(0, 80) : null;
+  try {
+    const r = await pool.query(`INSERT INTO kitchen_tickets (id, restaurant_id, source, label, guest_name, items, notes, allergies, external_ref, created_via)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+      [id, restaurantId, source, body?.label ? String(body.label).slice(0, 60) : null, body?.guest_name ? String(body.guest_name).slice(0, 60) : null,
+       JSON.stringify(items), body?.notes ? String(body.notes).slice(0, 300) : null, body?.allergies ? String(body.allergies).slice(0, 300) : null, ext, via]);
+    const t = r.rows[0];
+    io.to(`restaurant:${restaurantId}`).emit("new_order", { order_id: t.id, kind: "ticket" });
+    return { t };
+  } catch (e) {
+    if (e.code === "23505") return { err: [409, "That ticket was already sent (same external_ref)."] };
+    throw e;
+  }
+}
+// From the kitchen screen: phone orders, walk-ins, or a ticket typed in from another app's tablet.
+app.post("/api/kitchen/tickets", kitchenAuth, async (req, res) => {
+  try {
+    const rid = req.kitchenRestaurantId || req.body?.restaurant_id;
+    if (!rid) return res.status(400).json({ error: "restaurant_id is required." });
+    const { t, err } = await createTicket(String(rid), req.body, req.kitchenWho);
+    if (err) return res.status(err[0]).json({ error: err[1] });
+    res.status(201).json(ticketView(t));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+// From the restaurant's own POS or ordering system: header X-Kitchen-Key (one key per restaurant, set by an admin).
+const kitchenKeyAuth = async (req, res, next) => {
+  const key = String(req.headers["x-kitchen-key"] || "");
+  const m = /^bk_([0-9a-f-]{36})_([A-Za-z0-9]{32})$/.exec(key);
+  if (!m) return res.status(401).json({ error: "Send your kitchen key in the X-Kitchen-Key header." });
+  try {
+    const row = (await pool.query("SELECT key_hash FROM kitchen_api_keys WHERE restaurant_id::text = $1", [m[1]])).rows[0];
+    if (!row || !(await bcrypt.compare(m[2], row.key_hash))) return res.status(401).json({ error: "Kitchen key not recognised." });
+    req.kitchenRestaurantId = m[1]; req.kitchenWho = `pos:${m[1]}`; next();
+  } catch (e) { res.status(500).json({ error: e.message }); }
+};
+app.post("/api/kitchen/intake", kitchenKeyAuth, async (req, res) => {
+  try {
+    const { t, err } = await createTicket(req.kitchenRestaurantId, req.body, req.kitchenWho);
+    if (err) return res.status(err[0]).json({ error: err[1] });
+    res.status(201).json({ id: t.id, status: t.status });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post("/api/admin/restaurants/:id/kitchen-key", requireRole("admin"), async (req, res) => {
+  try {
+    const r = (await pool.query("SELECT id, name FROM restaurants WHERE id::text = $1", [req.params.id])).rows[0];
+    if (!r) return res.status(404).json({ error: "Restaurant not found." });
+    const secret = crypto.randomBytes(24).toString("base64").replace(/[^A-Za-z0-9]/g, "").padEnd(32, "x").slice(0, 32);
+    await pool.query(`INSERT INTO kitchen_api_keys (restaurant_id, key_hash, key_hint) VALUES ($1,$2,$3)
+      ON CONFLICT (restaurant_id) DO UPDATE SET key_hash = EXCLUDED.key_hash, key_hint = EXCLUDED.key_hint, created_at = NOW()`, [r.id, await bcrypt.hash(secret, 10), secret.slice(-4)]);
+    res.json({ restaurant: r.name, key: `bk_${r.id}_${secret}`, note: "Shown once. Give it to the restaurant's POS provider; a new key replaces this one." });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+const myTicket = async (req) => {
+  const t = (await pool.query("SELECT * FROM kitchen_tickets WHERE id::text = $1", [req.params.id])).rows[0];
+  if (!t) return { err: [404, "Ticket not found."] };
+  if (req.kitchenRestaurantId && String(t.restaurant_id) !== req.kitchenRestaurantId) return { err: [403, "That ticket belongs to another restaurant."] };
+  return { t };
+};
+const ticketAction = (fn) => async (req, res) => {
+  try {
+    const { t, err } = await myTicket(req); if (err) return res.status(err[0]).json({ error: err[1] });
+    const out = await fn(t, req, res); if (!out) return;
+    io.to(`restaurant:${out.restaurant_id}`).emit("order_update", { order_id: out.id, kind: "ticket", status: out.status });
+    res.json(ticketView(out));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+};
+app.post("/api/kitchen/tickets/:id/allergy-checked", kitchenAuth, ticketAction(async (t) =>
+  (await pool.query("UPDATE kitchen_tickets SET allergy_checked_at = COALESCE(allergy_checked_at, NOW()) WHERE id = $1 RETURNING *", [t.id])).rows[0]));
+app.post("/api/kitchen/tickets/:id/accept", kitchenAuth, ticketAction(async (t, req, res) => {
+  if (t.status !== "new") { res.status(409).json({ error: `This ticket is already ${t.status}.` }); return; }
+  const mins = Number(req.body?.prep_minutes);
+  if (!PREP_CHOICES.includes(mins)) { res.status(400).json({ error: "Pick a prep time.", code: "PREP_TIME_REQUIRED" }); return; }
+  if (allergyFlags(t.allergies, t.notes, ...(t.items || []).map((i) => i.special_instructions)).length && !t.allergy_checked_at) {
+    res.status(409).json({ error: "This ticket has an allergy note. Confirm the kitchen has read it first.", code: "ALLERGY_CHECK_REQUIRED" }); return; }
+  return (await pool.query(`UPDATE kitchen_tickets SET status='preparing', accepted_at=NOW(), prep_minutes=$2::int, ready_by=NOW() + make_interval(mins => $2::int)
+    WHERE id=$1 AND status='new' RETURNING *`, [t.id, mins])).rows[0];
+}));
+app.post("/api/kitchen/tickets/:id/more-time", kitchenAuth, ticketAction(async (t, req, res) => {
+  const add = Number(req.body?.minutes || 5);
+  if (t.status !== "preparing" || ![5, 10, 15].includes(add)) { res.status(409).json({ error: "Only tickets being prepared can get 5, 10 or 15 more minutes." }); return; }
+  return (await pool.query(`UPDATE kitchen_tickets SET prep_minutes = COALESCE(prep_minutes,0) + $2::int,
+    ready_by = GREATEST(COALESCE(ready_by, NOW()), NOW()) + make_interval(mins => $2::int) WHERE id=$1 RETURNING *`, [t.id, add])).rows[0];
+}));
+app.post("/api/kitchen/tickets/:id/ready", kitchenAuth, ticketAction(async (t, req, res) => {
+  if (t.status !== "preparing") { res.status(409).json({ error: `This ticket is ${t.status}.` }); return; }
+  return (await pool.query("UPDATE kitchen_tickets SET status='ready', ready_at=NOW() WHERE id=$1 RETURNING *", [t.id])).rows[0];
+}));
+// "Served" / "Picked up": clears it from the screen. Recall brings the last one back.
+app.post("/api/kitchen/tickets/:id/done", kitchenAuth, ticketAction(async (t, req, res) => {
+  if (t.status !== "ready") { res.status(409).json({ error: `This ticket is ${t.status}.` }); return; }
+  return (await pool.query("UPDATE kitchen_tickets SET status='done', done_at=NOW() WHERE id=$1 RETURNING *", [t.id])).rows[0];
+}));
+app.post("/api/kitchen/tickets/:id/recall", kitchenAuth, ticketAction(async (t, req, res) => {
+  if (t.status !== "done") { res.status(409).json({ error: "Only cleared tickets can be recalled." }); return; }
+  return (await pool.query("UPDATE kitchen_tickets SET status='ready', done_at=NULL WHERE id=$1 RETURNING *", [t.id])).rows[0];
+}));
+app.post("/api/kitchen/tickets/:id/cancel", kitchenAuth, ticketAction(async (t, req, res) => {
+  if (!["new", "preparing"].includes(t.status)) { res.status(409).json({ error: `This ticket is ${t.status}.` }); return; }
+  return (await pool.query("UPDATE kitchen_tickets SET status='cancelled', cancel_reason=$2 WHERE id=$1 RETURNING *", [t.id, String(req.body?.reason || "Cancelled").slice(0, 120)])).rows[0];
+}));
+// The last cleared ticket, for the Recall button.
+app.get("/api/kitchen/tickets/last-done", kitchenAuth, async (req, res) => {
+  const rid = req.kitchenRestaurantId || req.query.restaurant_id;
+  const t = (await pool.query("SELECT * FROM kitchen_tickets WHERE restaurant_id::text = $1 AND status='done' AND done_at IS NOT NULL ORDER BY done_at DESC LIMIT 1", [String(rid)])).rows[0];
+  res.json(t ? ticketView(t) : null);
+});
 
 // ==================== ORDER HISTORY ====================
 app.get("/api/orders/history", async (req, res) => {
@@ -3927,6 +4088,7 @@ runStartupSafely({
     await ensureBizTables();
     await ensureCancellationColumns();
     await ensureKitchenTables();
+    await ensureTicketTables();
     await ensureDriverTierTable();
     await ensureMoneyTables();
     await ensureRestaurantApplicationsTable();
