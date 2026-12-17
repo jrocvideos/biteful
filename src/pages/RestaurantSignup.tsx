@@ -67,7 +67,7 @@ export const RestaurantSignup = () => {
         <div className="text-center mb-12">
           <span className="inline-block px-4 py-1.5 bg-primary/10 text-primary text-sm font-semibold rounded-full mb-4">Partner with Boufet</span>
           <h1 className="text-4xl md:text-5xl font-bold mb-4">Grow your restaurant.<br />Keep more of what you earn.</h1>
-          <p className="text-xl text-muted-foreground max-w-2xl mx-auto">A Vancouver delivery partner that treats you like a neighbour. Your first 30 days are commission-free, then it's 20% per order with no hidden extras, and you can always reach a real person.</p>
+          <p className="text-xl text-muted-foreground max-w-2xl mx-auto">A Vancouver delivery partner that treats you like a neighbour. Your first 30 days are commission-free, then it's 20% per order with no hidden extras, and help is one tap away on your kitchen screen.</p>
         </div>
 
         {/* Comparison */}

@@ -3511,7 +3511,12 @@ app.post("/api/admin/restaurants/:id/kds-pin", auth, async (req, res) => {
 // Kitchen screen settings: restaurant name and the Boufet support line.
 app.get("/api/kds/me", kdsAuth, async (req, res) => {
   const r = await pool.query("SELECT id, name, address, lat, lng FROM restaurants WHERE id = $1", [req.kds.restaurant_id]).catch(() => ({ rows: [] }));
-  res.json({ restaurant: r.rows[0] || null, support_phone: process.env.BOUFET_SUPPORT_PHONE || null });
+  res.json({
+    restaurant: r.rows[0] || null,
+    support_phone: process.env.BOUFET_SUPPORT_PHONE || null,
+    // Voice help from Boufet's AI kitchen-support assistant (it says it's an AI and takes a callback number for anything it can't fix).
+    support_url: process.env.BOUFET_SUPPORT_AGENT_URL || "https://elevenlabs.io/app/talk-to?agent_id=agent_9601ma137x7mfv794fm3zz9c68ne",
+  });
 });
 
 // Menu with sold-out switches.

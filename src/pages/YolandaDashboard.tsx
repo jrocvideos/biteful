@@ -21,7 +21,7 @@ const STATUSES: PipelineStatus[] = ['contacted', 'meeting_booked', 'signed', 'de
 
 const SCRIPTS = [
   { id: 1, title: 'The Opening Line', tag: 'At the door', color: 'from-teal-600 to-teal-800', content: `"Hi, is the owner or manager available? I'm not here to sell you anything — I just want to show you how local restaurants are getting a Vancouver delivery partner with their first 30 days commission-free. Takes 2 minutes."` },
-  { id: 2, title: 'The Core Pitch', tag: 'When they say yes', color: 'from-violet-600 to-violet-800', content: `"My name is {rep}, I'm with Boufet. We're a local delivery app, built here in Vancouver. Your first 30 days are commission-free, then it's 20% per order, with nothing hidden on top. You get a real person to call, drivers who keep 100% of their tips, and your own kitchen screen. It's free to join for our founding partner restaurants."` },
+  { id: 2, title: 'The Core Pitch', tag: 'When they say yes', color: 'from-violet-600 to-violet-800', content: `"My name is {rep}, I'm with Boufet. We're a local delivery app, built here in Vancouver. Your first 30 days are commission-free, then it's 20% per order, with nothing hidden on top. You get help any time from the kitchen screen, drivers who keep 100% of their tips, and your own kitchen screen. It's free to join for our founding partner restaurants."` },
   { id: 3, title: 'Already on DoorDash', tag: 'Objection handler', color: 'from-orange-600 to-orange-800', content: `"Perfect. Keep DoorDash. Add us as a second channel. Boufet is an extra channel: more orders from your neighbourhood, a month commission-free to try it, and no contract to lock you in."` },
   { id: 4, title: 'Too Busy Right Now', tag: 'Objection handler', color: 'from-rose-600 to-rose-800', content: `"Our founding partner restaurants join free and lock in our lowest commission rate. As we grow in this neighbourhood, you'll be the restaurant people already know. The ones who wait may pay a sign-up fee later."` },
   { id: 5, title: 'Need to Think About It', tag: 'Objection handler', color: 'from-slate-600 to-slate-800', content: `"Totally fair. I'll send you a one-page breakdown today and follow up in exactly 3 days. If it's still a no, I'll never bother you again. Deal?"` },
@@ -37,7 +37,7 @@ const EMAILS = [
 
 My name is {rep}, and I work with Boufet, a food delivery app built here in Vancouver.
 
-Boufet is a local delivery partner: your first 30 days are commission-free, then it's 20% per order with no extra fees, and you can call a real person here in Vancouver.
+Boufet is a local delivery partner: your first 30 days are commission-free, then it's 20% per order with no extra fees, from a team here in Vancouver.
 
 Our founding partner restaurants join free: no sign-up fee. Drivers keep 100% of their tips, and you get your own kitchen screen to manage orders.
 
@@ -52,7 +52,7 @@ If you'd rather not hear from me again, just reply "no thanks" and I won't email
     subject: 'Re: Lower delivery fees for {restaurant}',
     body: `Hi {owner},
 
-Just following up on my note about Boufet. Quick version: 30 days commission-free, then 20% per order, free to join as a founding partner, and a local team you can actually call.
+Just following up on my note about Boufet. Quick version: 30 days commission-free, then 20% per order, free to join as a founding partner, and a local Vancouver team.
 
 Is there a good day this week for a 10-minute visit? If now's not the right time, tell me and I'll check back in a couple of months.
 
