@@ -25,6 +25,7 @@ export const Footer = () => {
           <div>
             <h4 className="font-bold mb-4">Partners</h4>
             <ul className="space-y-2 text-sm text-muted-foreground">
+              <li><Link to="/partner" className="hover:text-foreground transition-colors">For Restaurants</Link></li>
               <li><Link to="/business" className="hover:text-foreground transition-colors">For Business</Link></li>
               <li><Link to="/driver/signup" className="hover:text-foreground transition-colors">For Drivers</Link></li>
               <li><Link to="/driver-download" className="hover:text-foreground transition-colors">Driver App</Link></li>

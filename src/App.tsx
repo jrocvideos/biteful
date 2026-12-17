@@ -11,6 +11,7 @@ import { useCart } from './hooks/useCart';
 const RestaurantDetail = lazy(() => import('./pages/RestaurantDetail').then((module) => ({ default: module.RestaurantDetail })));
 const OrderHistory = lazy(() => import('./pages/OrderHistory').then((module) => ({ default: module.OrderHistory })));
 const DriverSignup = lazy(() => import('./pages/DriverSignup').then((module) => ({ default: module.DriverSignup })));
+const RestaurantSignup = lazy(() => import('./pages/RestaurantSignup').then((module) => ({ default: module.RestaurantSignup })));
 const BusinessSignup = lazy(() => import('./pages/BusinessSignup').then((module) => ({ default: module.BusinessSignup })));
 const LoginPage = lazy(() => import('./pages/LoginPage').then((module) => ({ default: module.LoginPage })));
 const SignupPage = lazy(() => import('./pages/SignupPage').then((module) => ({ default: module.SignupPage })));
@@ -71,6 +72,8 @@ function AppInner() {
           <Route path="/driver/shopping/:id" element={<DriverShoppingPage />} />
           <Route path="/driver/signup" element={<DriverSignup />} />
           <Route path="/business" element={<BusinessSignup />} />
+          <Route path="/partner" element={<RestaurantSignup />} />
+          <Route path="/restaurant-signup" element={<RestaurantSignup />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/signup" element={<SignupPage />} />
           <Route path="/restaurant-dashboard" element={<RestaurantDashboard />} />

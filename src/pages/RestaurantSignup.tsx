@@ -6,6 +6,7 @@ export const RestaurantSignup = () => {
   const [step, setStep] = useState(1);
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
   const [form, setForm] = useState({
     restaurantName: '', ownerName: '', email: '', phone: '',
     address: '', cuisine: '', avgMonthlyOrders: '', message: ''
@@ -15,15 +16,23 @@ export const RestaurantSignup = () => {
 
   const handleSubmit = async () => {
     setLoading(true);
+    setError('');
     try {
-      await fetch('https://api.boufet.com/api/restaurant/apply', {
+      const res = await fetch('https://api.boufet.com/api/restaurant/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(form),
       });
-    } catch {}
-    setLoading(false);
-    setSubmitted(true);
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'We couldn\'t send your application. Please try again.');
+      }
+      setSubmitted(true);
+    } catch (e: any) {
+      setError(e?.message && e.message !== 'Failed to fetch' ? e.message : 'We couldn\'t reach Boufet. Check your connection and try again.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   if (submitted) return (
@@ -131,6 +140,7 @@ export const RestaurantSignup = () => {
                 <textarea value={form.message} onChange={e => update('message', e.target.value)} placeholder="Current platforms, questions, special requirements..." rows={3} className="w-full px-4 py-3 rounded-xl bg-muted border border-border focus:outline-none focus:ring-2 focus:ring-primary/50 text-sm resize-none" />
               </div>
 
+              {error && <p className="rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3 text-sm text-red-500" role="alert">{error}</p>}
               <button
                 onClick={handleSubmit}
                 disabled={!form.restaurantName || !form.ownerName || !form.email || !form.phone || !form.address || loading}

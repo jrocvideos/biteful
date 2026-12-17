@@ -169,8 +169,10 @@ const sendRestaurantAlert = async (raw) => {
   try {
     await sendEmail(msg);
     console.log("Restaurant alert sent to team");
+    return true;
   } catch (err) {
     console.error("Email error:", err.message);
+    return false;
   }
 };
 
@@ -1294,21 +1296,32 @@ app.post("/api/seed-restaurants", async (req, res) => {
 
 // ==================== RESTAURANT SIGNUP ====================
 app.post("/api/restaurant/apply", async (req, res) => {
-  const { restaurantName, ownerName, email, phone, address, cuisine, avgMonthlyOrders, message } = req.body;
-  try {
-    // Save to DB
-    await pool.query(
-      "INSERT INTO restaurant_applications (id, restaurant_name, owner_name, email, phone, address, cuisine, avg_monthly_orders, message, status, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',NOW()) ON CONFLICT DO NOTHING",
-      [uuidv4(), restaurantName, ownerName, email, phone, address, cuisine, avgMonthlyOrders || 0, message || ""]
-    ).catch(() => {}); // Table may not exist yet, dont block
-
-    // Send email notification
-    await sendRestaurantAlert({ restaurantName, ownerName, email, phone, address, cuisine, avgMonthlyOrders, message });
-
-    res.json({ success: true, message: "Application received. Our team will contact you within 24 hours." });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+  const clean = (v, max) => String(v ?? "").trim().slice(0, max);
+  const application = {
+    restaurantName: clean(req.body.restaurantName, 200), ownerName: clean(req.body.ownerName, 200),
+    email: clean(req.body.email, 200), phone: clean(req.body.phone, 50), address: clean(req.body.address, 300),
+    cuisine: clean(req.body.cuisine, 100), avgMonthlyOrders: clean(req.body.avgMonthlyOrders, 40), message: clean(req.body.message, 2000),
+  };
+  const { restaurantName, ownerName, email, phone, address } = application;
+  if (!restaurantName || !ownerName || !email || !phone || !address || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(422).json({ error: "Please fill in the restaurant name, your name, a valid email, phone and address." });
   }
+  // Keep the application in the database and email the team. Only report success when at least one worked.
+  let saved = false;
+  try {
+    await pool.query(
+      "INSERT INTO restaurant_applications (id, restaurant_name, owner_name, email, phone, address, cuisine, avg_monthly_orders, message, status, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',NOW())",
+      [uuidv4(), restaurantName, ownerName, email, phone, address, application.cuisine, application.avgMonthlyOrders, application.message]
+    );
+    saved = true;
+  } catch (err) {
+    console.error("[RESTAURANT APPLY] could not save application:", err.message);
+  }
+  const emailed = await sendRestaurantAlert(application);
+  if (!saved && !emailed) {
+    return res.status(503).json({ error: "We couldn't send your application just now. Please try again in a few minutes." });
+  }
+  res.json({ success: true, message: "Application received. Our team will contact you within 24 hours." });
 });
 
 // ==================== WEBSOCKET ====================
@@ -2599,6 +2612,22 @@ app.get("/api/drivers/me/tier", auth, async (req, res) => {
 // Where every dollar went, for a period: what customers paid → tax (to government) → tips (to drivers) →
 // restaurants → driver pay → card fees → Boufet's gross → sales commissions → monthly costs (Railway, Supabase,
 // HostGator, …) → Boufet's net. Monthly costs are edited by an admin and every change is logged.
+async function ensureRestaurantApplicationsTable() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS restaurant_applications (
+    id UUID PRIMARY KEY,
+    restaurant_name VARCHAR(200) NOT NULL,
+    owner_name VARCHAR(200) NOT NULL,
+    email VARCHAR(200) NOT NULL,
+    phone VARCHAR(50) NOT NULL,
+    address TEXT NOT NULL,
+    cuisine VARCHAR(100),
+    avg_monthly_orders VARCHAR(40),
+    message TEXT,
+    status VARCHAR(20) NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`);
+}
+
 async function ensureMoneyTables() {
   await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_fee_actual NUMERIC(12,2)");
   await pool.query(`CREATE TABLE IF NOT EXISTS operating_costs (
@@ -3607,6 +3636,7 @@ runStartupSafely({
     await ensureCancellationColumns();
     await ensureDriverTierTable();
     await ensureMoneyTables();
+    await ensureRestaurantApplicationsTable();
     await ensureShopDeliverTables(pool);
   },
   backfill: fixDriverTipShare,
