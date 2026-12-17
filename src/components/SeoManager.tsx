@@ -77,6 +77,8 @@ const publicPages: Record<string, PageSeo> = {
 const privatePages: Record<string, PageSeo> = {
   '/checkout': { title: 'Checkout | Boufet', description: 'Review your Boufet order.', noIndex: true },
   '/orders': { title: 'Your Orders | Boufet', description: 'View your Boufet orders.', noIndex: true },
+  '/shop': { title: 'Shop + Deliver Managed Test | Boufet', description: 'Private managed-test shopping catalog and substitution preferences.', noIndex: true },
+  '/driver/shopping': { title: 'Driver Shopping Workspace | Boufet', description: 'Private managed-test driver shopping workspace.', noIndex: true },
   '/login': { title: 'Sign In | Boufet', description: 'Sign in to your Boufet account.', noIndex: true },
   '/signup': { title: 'Create an Account | Boufet', description: 'Create a Boufet customer account.', noIndex: true },
   '/driver': { title: 'Driver Dashboard | Boufet', description: 'Boufet driver dashboard.', noIndex: true },
@@ -98,17 +100,18 @@ export function SeoManager() {
   const normalizedPath = pathname === '/' ? '/' : pathname.replace(/\/+$/, '');
   const isPrivateDynamicPage = normalizedPath.startsWith('/order/')
     || normalizedPath.startsWith('/r/')
-    || normalizedPath.startsWith('/kds/');
+    || normalizedPath.startsWith('/kds/')
+    || normalizedPath.startsWith('/shop/orders/')
+    || normalizedPath.startsWith('/driver/shopping/');
   const page = publicPages[normalizedPath] || privatePages[normalizedPath];
 
   if (isPrivateDynamicPage) {
     const isOrderPage = normalizedPath.startsWith('/order/');
-    return <Seo
-      title={isOrderPage ? 'Order Details | Boufet' : 'Restaurant KDS | Boufet'}
-      description={isOrderPage ? 'Boufet order details.' : 'Boufet restaurant kitchen display system.'}
-      path={normalizedPath}
-      noIndex
-    />;
+    const isShopOrder = normalizedPath.startsWith('/shop/orders/');
+    const isDriverShopping = normalizedPath.startsWith('/driver/shopping/');
+    const title = isShopOrder ? 'Shopping Order | Boufet' : isDriverShopping ? 'Driver Shopping Order | Boufet' : isOrderPage ? 'Order Details | Boufet' : 'Restaurant KDS | Boufet';
+    const description = isShopOrder ? 'Private Boufet shopping order and replacement decisions.' : isDriverShopping ? 'Private managed-test driver shopping order.' : isOrderPage ? 'Boufet order details.' : 'Boufet restaurant kitchen display system.';
+    return <Seo title={title} description={description} path={normalizedPath} noIndex />;
   }
 
   if (!page) {

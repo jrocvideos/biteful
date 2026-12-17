@@ -21,6 +21,8 @@ import {
 import { getApprovedPayRule, requireOrderPayRule } from "./pay-rule-store.js";
 import { registerPayAdminRoutes } from "./pay-admin-routes.js";
 import { calculateDriverStatement, settleDriverOrder } from "./driver-pay-service.js";
+import { registerShopDeliverRoutes } from "./shop-deliver-routes.js";
+import { ensureShopDeliverTables } from "./shop-deliver-schema.js";
 
 const runtime = resolveRuntimeConfig(process.env);
 const { Pool } = pkg;
@@ -3590,6 +3592,7 @@ app.post("/api/orders/:id/messages/read", async (req, res) => {
 
 });
 registerPayAdminRoutes({ app, pool, auth, calculateDriverStatement, runtime });
+registerShopDeliverRoutes({ app, pool, auth, runtime });
 
 runStartupSafely({
   env: process.env,
@@ -3604,6 +3607,7 @@ runStartupSafely({
     await ensureCancellationColumns();
     await ensureDriverTierTable();
     await ensureMoneyTables();
+    await ensureShopDeliverTables(pool);
   },
   backfill: fixDriverTipShare,
   listen: () => new Promise((resolve, reject) => {

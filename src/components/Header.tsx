@@ -38,8 +38,9 @@ export const Header = ({ cartCount, onCartClick }: HeaderProps) => {
             <Link to="/restaurants" className={`px-3 py-2 rounded-lg text-sm font-medium hover:bg-muted transition-colors ${location.pathname === '/restaurants' ? 'bg-muted text-foreground' : 'text-muted-foreground'}`}>
               Restaurants
             </Link>
-
-
+            <Link to="/shop" className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium hover:bg-muted transition-colors ${location.pathname.startsWith('/shop') ? 'bg-muted text-foreground' : 'text-muted-foreground'}`}>
+              <Store className="w-4 h-4" />Shop + Deliver
+            </Link>
             <Link to="/driver/signup" className="px-4 py-2 border border-teal-600 text-teal-600 rounded-lg text-sm font-bold hover:bg-teal-50 transition-colors">Drive with Boufet
             </Link>
           </nav>
@@ -104,6 +105,7 @@ export const Header = ({ cartCount, onCartClick }: HeaderProps) => {
       {menuOpen && (
         <div className="md:hidden border-t border-border bg-background px-4 py-4 space-y-2">
           <Link to="/restaurants" onClick={() => setMenuOpen(false)} className="flex items-center gap-2 px-3 py-3 rounded-lg text-sm font-medium hover:bg-muted transition-colors">Restaurants</Link>
+          <Link to="/shop" onClick={() => setMenuOpen(false)} className="flex items-center gap-2 px-3 py-3 rounded-lg text-sm font-medium hover:bg-muted transition-colors"><Store className="w-4 h-4" />Shop + Deliver</Link>
 
 
           <Link to="/driver/signup" onClick={() => setMenuOpen(false)} className="flex items-center gap-2 px-3 py-3 rounded-lg text-sm font-medium border border-teal-600 text-teal-600 hover:bg-teal-50 transition-colors">Drive with Boufet</Link>
