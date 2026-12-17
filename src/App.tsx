@@ -16,8 +16,6 @@ const BusinessSignup = lazy(() => import('./pages/BusinessSignup').then((module)
 const LoginPage = lazy(() => import('./pages/LoginPage').then((module) => ({ default: module.LoginPage })));
 const SignupPage = lazy(() => import('./pages/SignupPage').then((module) => ({ default: module.SignupPage })));
 const RestaurantDashboard = lazy(() => import('./pages/RestaurantDashboard').then((module) => ({ default: module.RestaurantDashboard })));
-const RestaurantKDS = lazy(() => import('./pages/RestaurantKDS').then((module) => ({ default: module.RestaurantKDS })));
-const KdsLauncher = lazy(() => import('./pages/KdsLauncher').then((module) => ({ default: module.KdsLauncher })));
 const DriverDashboard = lazy(() => import('./pages/DriverDashboard').then((module) => ({ default: module.DriverDashboard })));
 const CGOCommandCenter = lazy(() => import('./pages/CGOCommandCenter').then((module) => ({ default: module.CGOCommandCenter })));
 const KDSDownload = lazy(() => import('./pages/KDSDownload').then((module) => ({ default: module.KDSDownload })));
@@ -77,9 +75,9 @@ function AppInner() {
           <Route path="/login" element={<LoginPage />} />
           <Route path="/signup" element={<SignupPage />} />
           <Route path="/restaurant-dashboard" element={<RestaurantDashboard />} />
-          <Route path="/r/:slug/orders" element={<RestaurantKDS />} />
-          <Route path="/kds" element={<KdsLauncher />} />
-          <Route path="/kds/:slug" element={<RestaurantKDS />} />
+          <Route path="/r/:slug/orders" element={<KdsRedirect />} />
+          <Route path="/kds" element={<KdsRedirect />} />
+          <Route path="/kds/:slug" element={<KdsRedirect />} />
           <Route path="/biz" element={<YolandaDashboard />} />
           <Route path="/cgo" element={<CGOCommandCenter />} />
           <Route path="/cto" element={<CTODashboard />} />
@@ -110,6 +108,13 @@ function App() {
     </AuthProvider>
   );
 }
+
+// Restaurants sign in to the kitchen screen app with their own PIN. The old open test pages showed any restaurant's screen.
+const KDS_APP_URL = 'https://boufet-kds-app.vercel.app';
+const KdsRedirect = () => {
+  if (typeof window !== 'undefined') window.location.replace(KDS_APP_URL);
+  return <p style={{ padding: 24 }}>Opening the Boufet kitchen screen… <a href={KDS_APP_URL}>Tap here</a> if nothing happens.</p>;
+};
 
 export default App;
 // force rebuild Wed  8 Jul 2026 18:42:55 PDT
