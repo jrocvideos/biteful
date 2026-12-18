@@ -4,7 +4,7 @@
 const CACHE = 'boufet-kds-v1';
 const SHELL = '/kds-shell';
 const isKdsPage = (url) => url.pathname === '/kds' || url.pathname.startsWith('/kds/') || /^\/r\/[^/]+\/orders\/?$/.test(url.pathname);
-const isStatic = (url) => url.pathname.startsWith('/assets/') || url.pathname.startsWith('/sounds/') || /\.(png|svg|ico|webp|woff2?)$/.test(url.pathname);
+const isStatic = (url) => url.pathname.startsWith('/assets/') || url.pathname.startsWith('/sounds/') || url.pathname === '/kds.webmanifest' || /\.(png|svg|ico|webp|woff2?)$/.test(url.pathname);
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {

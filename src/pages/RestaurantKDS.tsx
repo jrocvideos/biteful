@@ -7,6 +7,16 @@ const TOKEN_KEY = 'boufet_kds_session';
 const CACHE_KEY = 'boufet_kds_last_orders';
 const PREFS_KEY = 'boufet_kds_prefs';
 const PENDING_KEY = 'boufet_kds_pending';
+const SUPPORT_EMAIL = (import.meta as any).env?.VITE_SUPPORT_EMAIL || 'support@boufet.com';
+const SUPPORT_PHONE = (import.meta as any).env?.VITE_SUPPORT_PHONE || '';
+// Chrome's "Install app" prompt, kept so our own button can show it.
+let installEvent: any = null;
+if (typeof window !== 'undefined') window.addEventListener('beforeinstallprompt', (e: any) => { e.preventDefault(); installEvent = e; window.dispatchEvent(new Event('kds-installable')); });
+const useInstall = () => {
+  const [can, setCan] = useState(!!installEvent);
+  useEffect(() => { const on = () => setCan(!!installEvent); window.addEventListener('kds-installable', on); window.addEventListener('appinstalled', on); return () => { window.removeEventListener('kds-installable', on); window.removeEventListener('appinstalled', on); }; }, []);
+  return can ? async () => { const e = installEvent; installEvent = null; setCan(false); await e.prompt(); } : null;
+};
 type Pending = { qid: string; path: string; body?: unknown; at: number };
 const uuid = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => Math.floor(Math.random() * 16).toString(16)));
 
@@ -24,8 +34,9 @@ type Theme = 'dark' | 'boufet';
 
 // ---------------- words (English / Canadian French) ----------------
 const EN = {
-  kitchen: 'Boufet Kitchen', enterPin: "Enter your restaurant's 6-digit kitchen PIN", noPin: "Don't have a PIN? Ask Boufet support.",
-  noConn: 'No connection. Check the Wi-Fi.', wrongPin: 'Wrong PIN',
+  kitchen: 'Boufet Kitchen', enterPin: "Enter your restaurant's 6-digit kitchen PIN", noPin: "Don't have a PIN?",
+  noConn: 'No connection. Check the Wi-Fi.', wrongPin: 'Wrong PIN', install: 'Install app', askSupport: 'Ask Boufet support',
+  howInstall: 'To put this on the home screen: open Chrome\u2019s menu (\u22ee) and tap \u201cInstall app\u201d or \u201cAdd to Home screen\u201d.',
   colNew: 'New', colCook: 'Cooking', colReady: 'Ready', emptyNew: 'No new orders', emptyCook: 'Kitchen is clear', emptyReady: 'Nothing waiting',
   live: 'Live', reconnecting: 'Reconnecting… (checking every 15 s)', late: 'late', signOut: 'Sign out', sound: 'Sound', on: 'On', off: 'Off',
   recall: 'Recall', menu: 'Sold out', help: 'Help', newTicket: '+ New ticket', all: 'All',
@@ -57,8 +68,9 @@ const EN = {
     ['Order looks missing', 'If no screen shows an order within 60 seconds, Boufet support is alerted.']] as [string, string][],
 };
 const FR: typeof EN = {
-  kitchen: 'Cuisine Boufet', enterPin: 'Entrez le NIP de cuisine à 6 chiffres de votre restaurant', noPin: 'Pas de NIP? Demandez au soutien Boufet.',
-  noConn: 'Pas de connexion. Vérifiez le Wi-Fi.', wrongPin: 'NIP incorrect',
+  kitchen: 'Cuisine Boufet', enterPin: 'Entrez le NIP de cuisine à 6 chiffres de votre restaurant', noPin: 'Pas de NIP?',
+  noConn: 'Pas de connexion. Vérifiez le Wi-Fi.', wrongPin: 'NIP incorrect', install: "Installer l'appli", askSupport: 'Écrire au soutien Boufet',
+  howInstall: "Pour l'ajouter à l'écran d'accueil : ouvrez le menu de Chrome (\u22ee) et touchez « Installer l'application » ou « Ajouter à l'écran d'accueil ».",
   colNew: 'Nouvelles', colCook: 'En préparation', colReady: 'Prêtes', emptyNew: 'Aucune nouvelle commande', emptyCook: 'La cuisine est libre', emptyReady: 'Rien en attente',
   live: 'En ligne', reconnecting: 'Reconnexion… (vérification aux 15 s)', late: 'en retard', signOut: 'Déconnexion', sound: 'Son', on: 'Activé', off: 'Coupé',
   recall: 'Rappeler', menu: 'Épuisés', help: 'Aide', newTicket: '+ Nouveau bon', all: 'Tout',
@@ -127,6 +139,7 @@ const PinLogin = ({ onDone, t, lang, setLang }: { onDone: (s: Session) => void; 
   const [pin, setPin] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const install = useInstall();
   const go = async (p: string) => {
     setBusy(true); setErr('');
     try {
@@ -164,7 +177,11 @@ const PinLogin = ({ onDone, t, lang, setLang }: { onDone: (s: Session) => void; 
               className={`h-16 rounded-2xl text-2xl font-bold ${k === 'OK' ? 'bg-[var(--k-accent)] text-[var(--k-on-accent)]' : 'bg-[var(--k-chip)]'} disabled:opacity-50`}>{k}</button>
           ))}
         </div>
-        <p className="mt-6 text-xs text-[var(--k-muted)]">{t.noPin}</p>
+        <p className="mt-6 text-sm text-[var(--k-muted)]">{t.noPin}{' '}
+          <a href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('Kitchen PIN')}`} className="font-bold text-[var(--k-accent)] underline">{t.askSupport}</a>
+          {' · '}<a href={`mailto:${SUPPORT_EMAIL}`} className="underline">{SUPPORT_EMAIL}</a>
+          {SUPPORT_PHONE && <>{' · '}<a href={`tel:${SUPPORT_PHONE}`} className="underline">{SUPPORT_PHONE}</a></>}</p>
+        {install && <button onClick={install} className="mt-4 min-h-12 w-full rounded-xl border-2 border-[var(--k-accent)] font-bold text-[var(--k-accent)]">⬇ {t.install}</button>}
       </div>
     </main>
   );
@@ -294,7 +311,7 @@ const Col = ({ title, list, tone, empty, render }: { title: string; list: KOrder
 
 // ---------------- side sheets ----------------
 const Sheet = ({ title, onClose, children, t }: { title: string; onClose: () => void; children: React.ReactNode; t: typeof EN }) => (
-  <div className="fixed inset-0 z-30 bg-black/50 flex justify-end" onClick={onClose}>
+  <div className="fixed top-0 right-0 bottom-0 left-0 z-30 bg-black/50 flex justify-end" onClick={onClose}>
     <div role="dialog" aria-label={title} className="h-full w-full max-w-md bg-[var(--k-card)] text-[var(--k-text)] p-5 overflow-y-auto" onClick={(e) => e.stopPropagation()}>
       <div className="flex items-center justify-between mb-4"><h2 className="text-2xl font-black">{title}</h2><button onClick={onClose} className="min-h-11 px-4 rounded-lg bg-[var(--k-chip)] font-semibold">{t.close}</button></div>
       {children}
@@ -389,6 +406,8 @@ const HelpSheet = ({ onClose, session, t }: { onClose: () => void; session: Sess
   return (
     <Sheet title={t.helpTitle} onClose={onClose} t={t}>
       {supportPhone && <a href={`tel:${supportPhone}`} className={`${btn} mb-4 flex items-center justify-center bg-[var(--k-accent)] text-[var(--k-on-accent)]`}>{t.callUs(supportPhone)}</a>}
+      <a href={`mailto:${SUPPORT_EMAIL}`} className={`${btn} mb-4 flex items-center justify-center border-2 border-[var(--k-accent)] text-[var(--k-accent)]`}>✉ {SUPPORT_EMAIL}</a>
+      <p className="mb-4 text-sm text-[var(--k-muted)]">{t.howInstall}</p>
       <div className="flex flex-col gap-2 mb-6">
         {t.fixes.map(([k, v]) => (
           <div key={k} className="rounded-xl bg-[var(--k-chip)] p-3"><div className="font-bold text-amber-600">{k}</div><div>{v}</div></div>
@@ -551,6 +570,22 @@ export const RestaurantKDS = () => {
     }
   }, [session, load, t, premium]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Make the kitchen screen installable as an app, and keep the tablet from going to sleep while signed in.
+  useEffect(() => {
+    if (!document.querySelector('link[rel="manifest"]')) {
+      const l = document.createElement('link'); l.rel = 'manifest'; l.href = '/kds.webmanifest'; document.head.appendChild(l);
+      const m = document.createElement('meta'); m.name = 'theme-color'; m.content = '#0b7d71'; document.head.appendChild(m);
+    }
+  }, []);
+  useEffect(() => {
+    if (!session || !('wakeLock' in navigator)) return;
+    let lock: any = null;
+    const grab = () => { if (document.visibilityState === 'visible') (navigator as any).wakeLock.request('screen').then((l: any) => { lock = l; }).catch(() => {}); };
+    grab(); document.addEventListener('visibilitychange', grab);
+    return () => { document.removeEventListener('visibilitychange', grab); lock?.release?.().catch?.(() => {}); };
+  }, [session]);
+  const install = useInstall();
+
   // Keep the screen openable offline: save this page and its files on the tablet.
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
@@ -608,6 +643,7 @@ export const RestaurantKDS = () => {
           <button onClick={() => setPref({ sound: !prefs.sound })} className={hb}>{prefs.sound ? '🔔' : '🔕'} {t.sound}: {prefs.sound ? t.on : t.off}</button>
           <button onClick={() => setPref({ lang: prefs.lang === 'en' ? 'fr' : 'en' })} className={hb} title="Language / Langue">{prefs.lang === 'en' ? 'FR' : 'EN'}</button>
           <button onClick={() => setPref({ theme: prefs.theme === 'dark' ? 'boufet' : 'dark' })} className={hb} title="Theme">{prefs.theme === 'dark' ? '☀ Boufet' : '☾ Dark'}</button>
+          {install && <button onClick={install} className={hb}>⬇ {t.install}</button>}
           <button onClick={() => setSheet('help')} className={hb}>? {t.help}</button>
           <button onClick={signOut} className={hb}>{t.signOut}</button>
         </div>

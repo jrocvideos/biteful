@@ -1,0 +1,31 @@
+{
+ "name": "Boufet Kitchen",
+ "short_name": "Boufet Kitchen",
+ "description": "Boufet kitchen order screen",
+ "id": "/kds",
+ "start_url": "/kds",
+ "scope": "/",
+ "display": "standalone",
+ "orientation": "any",
+ "background_color": "#020617",
+ "theme_color": "#0b7d71",
+ "lang": "en",
+ "icons": [
+  {
+   "src": "/kds-icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "/kds-icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "/kds-icon-maskable.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ]
+}
