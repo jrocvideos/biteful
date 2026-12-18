@@ -18,7 +18,7 @@ export const DriverDownload = () => {
             </div>
             <div>
               <h2 className="font-bold text-lg">Android</h2>
-              <p className="text-sm text-muted-foreground">Version 1.0.0 · ~25 MB</p>
+              <p className="text-sm text-muted-foreground">Version 1.0.0 · about 10 MB</p>
             </div>
           </div>
           <div className="space-y-2 mb-5">
@@ -48,8 +48,8 @@ export const DriverDownload = () => {
         </div>
         <div className="flex items-center justify-center gap-6 text-xs text-muted-foreground">
           <div className="flex items-center gap-1"><Shield className="w-4 h-4 text-green-500" /><span>Safe & secure</span></div>
-          <div className="flex items-center gap-1"><CheckCircle className="w-4 h-4 text-green-500" /><span>BC law compliant</span></div>
-          <div className="flex items-center gap-1"><CheckCircle className="w-4 h-4 text-green-500" /><span>$21/hr guaranteed</span></div>
+          
+          <div className="flex items-center gap-1"><CheckCircle className="w-4 h-4 text-green-500" /><span>Keep 100% of your tips</span></div>
         </div>
       </div>
     </div>
