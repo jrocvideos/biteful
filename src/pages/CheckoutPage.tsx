@@ -52,6 +52,8 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
   const hasSmoke2Snack = items.some(item => item.restaurantName === 'Smoke2Snack');
   const tipAmount = Math.round(subtotal * tip * 100) / 100;
   const quoteRestaurantId = items[0]?.restaurantId || '';
+  // One restaurant per order. Old carts may still hold several, so say so instead of failing at the end.
+  const cartRestaurants = Array.from(new Map(items.map(i => [i.restaurantId, i.restaurantName])).entries());
 
   // All prices come from the server (per province). This page only shows them.
   useEffect(() => {
@@ -230,9 +232,21 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
                     </div>
                   </div>
                 ))}
+                {cartRestaurants.length > 1 && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900">
+                    <p className="font-semibold mb-2">One restaurant per order. Your cart has items from {cartRestaurants.length} restaurants.</p>
+                    <div className="flex flex-wrap gap-2">
+                      {cartRestaurants.map(([rid, rname]) => (
+                        <button key={rid} type="button" onClick={() => items.filter(i => i.restaurantId !== rid).forEach(i => onRemove(i.id, i.restaurantId))}
+                          className="min-h-11 rounded-lg bg-white border border-amber-300 px-3 text-sm font-semibold">Keep only {rname || 'this restaurant'}</button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <button
+                  disabled={cartRestaurants.length > 1 || subtotal <= 0}
                   onClick={() => { if (hasSmoke2Snack && !ageVerified) { setShowAgeGate(true); } else { setStep('delivery'); } }}
-                  className="w-full py-4 bg-primary text-primary-foreground rounded-xl font-bold text-lg hover:bg-primary/90 transition-colors"
+                  className="w-full py-4 bg-primary text-primary-foreground rounded-xl font-bold text-lg hover:bg-primary/90 transition-colors disabled:opacity-50"
                 >Proceed to Delivery →</button>
               </motion.div>
             )}

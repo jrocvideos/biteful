@@ -29,42 +29,13 @@ export const OrderHistory = () => {
 
   useEffect(() => {
    const saved = localStorage.getItem('biteful-order-history');
-   if (saved) {
-     setOrders(JSON.parse(saved));
-   } else {
-     const demoOrders: OrderRecord[] = [
-       {
-         id: 'ORD-ABC123XYZ',
-         restaurantId: '1',
-         restaurantName: 'Burger Joint',
-         restaurantImage: 'https://images.unsplash.com/photo-1568901346375-23c9450c58cd?auto=format&fit=crop&w=200&q=80',
-         items: [{ id: '1', name: 'Classic Burger', price: 12.99, quantity: 2, image: '', description: 'Beef patty with cheese', restaurantId: '1', restaurantName: 'Burger Joint' }],
-         total: 37.21,
-         status: 'delivered',
-         date: '2026-04-28T18:30:00',
-         address: '123 Main St, Vancouver, BC',
-         express: false,
-         expressFee: 0,
-         rating: 5,
-       },
-       {
-         id: 'ORD-DEF456UVW',
-          restaurantId: '2',
-          restaurantName: 'Sushi Palace',
-          restaurantImage: 'https://images.unsplash.com/photo-1579871494447-9811cf80d66c?auto=format&fit=crop&w=200&q=80',
-          items: [{ id: '2', name: 'Salmon Roll', price: 8.99, quantity: 3, image: '', description: 'Fresh salmon sushi', restaurantId: '2', restaurantName: 'Sushi Palace' }],
-          total: 42.50,
-          status: 'delivered',
-          date: '2026-04-25T12:15:00',
-          address: '456 Oak Ave, Vancouver, BC',
-          express: true,
-          expressFee: 3,
-          rating: 4,
-        },
-      ];
-      setOrders(demoOrders);
-      localStorage.setItem('biteful-order-history', JSON.stringify(demoOrders));
-    }
+   // Only real orders: the made-up "Burger Joint / Sushi Palace" demo history is gone (and removed if it was saved).
+   try {
+     const list = saved ? JSON.parse(saved) : [];
+     const real = Array.isArray(list) ? list.filter((o: any) => !['ORD-ABC123XYZ', 'ORD-DEF456UVW'].includes(o?.id)) : [];
+     setOrders(real);
+     if (saved && real.length !== list.length) localStorage.setItem('biteful-order-history', JSON.stringify(real));
+   } catch { setOrders([]); }
   }, []);
 
   const filteredOrders = orders.filter(o => {

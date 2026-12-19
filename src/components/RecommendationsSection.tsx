@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Sparkles, RotateCcw, TrendingUp, Sun, Zap, Star } from 'lucide-react';
 import { CartItem } from '../types';
@@ -57,7 +57,7 @@ function buildProfile(orders: OrderRecord[]) {
   const itemCounts: Record<string, { count: number; price: number; restaurant: string; restaurantId: string; lastDate: Date }> = {};
   orders.forEach(o => {
     const date = new Date(o.date);
-    o.items.forEach(item => {
+    o.items.filter(item => Number(item.price) > 0 && !String(item.id).startsWith('rec-') && !['', '1', '2', 'addon'].includes(String(o.restaurantId ?? ''))).forEach(item => {
       if (!itemCounts[item.name]) itemCounts[item.name] = { count: 0, price: item.price, restaurant: o.restaurantName, restaurantId: o.restaurantId, lastDate: date };
       itemCounts[item.name].count += item.quantity;
       if (date > itemCounts[item.name].lastDate) itemCounts[item.name].lastDate = date;
@@ -127,55 +127,8 @@ function generateRecs(orders: OrderRecord[], profile: any): Recommendation[] {
     });
   });
 
-  let timeBadge = 'Perfect Now';
-  let timeContext = 'Perfect for this time of day';
-  if (hour >= 6 && hour <= 10) { timeBadge = 'Breakfast'; timeContext = 'Breakfast time — start your day right'; }
-  else if (hour >= 11 && hour <= 14) { timeBadge = 'Lunch'; timeContext = 'Lunch rush — quick and satisfying'; }
-  else if (hour >= 15 && hour <= 16) { timeBadge = 'Snack'; timeContext = 'Afternoon pick-me-up'; }
-  else if (hour >= 17 && hour <= 21) { timeBadge = 'Dinner'; timeContext = 'Dinner time — treat yourself'; }
-  else { timeBadge = 'Late Night'; timeContext = 'Late night — comfort food hits different'; }
-
-  if (profile.favoriteCuisines.length > 0) {
-    const topCuisine = profile.favoriteCuisines[0][0];
-    recs.push({
-      type: 'temporal',
-      itemName: `${topCuisine.charAt(0).toUpperCase() + topCuisine.slice(1)} Special`,
-      restaurant: 'Local Favorite',
-      restaurantId: '1',
-      price: profile.priceComfortZone.mid,
-      confidence: 0.7,
-      reason: timeContext,
-      badge: timeBadge,
-    });
-  }
-
-  if (profile.explorationScore > 0.3 && profile.favoriteCuisines.length > 1) {
-    const secondCuisine = profile.favoriteCuisines[1][0];
-    recs.push({
-      type: 'exploration',
-      itemName: `Try ${secondCuisine.charAt(0).toUpperCase() + secondCuisine.slice(1)}`,
-      restaurant: 'New Discovery',
-      restaurantId: '2',
-      price: profile.priceComfortZone.mid * 0.9,
-      confidence: 0.6,
-      reason: `You love ${profile.favoriteCuisines[0][0]} — expand your palate`,
-      badge: 'New For You',
-    });
-  }
-
-  if (profile.dietarySignals.includes('Spice-Lover')) {
-    recs.push({
-      type: 'upsell',
-      itemName: 'Extra Hot Sauce',
-      restaurant: 'Add-On',
-      restaurantId: 'addon',
-      price: 1.99,
-      confidence: 0.8,
-      reason: 'You always order spicy — level up',
-      badge: 'For You',
-    });
-  }
-
+  // Only real dishes the customer actually ordered. (Made-up "Specials", "New Discovery" and add-on cards were removed:
+  // they couldn't be ordered.)
   return recs;
 }
 
@@ -183,8 +136,9 @@ interface Props {
   onAddToCart: (item: any, restaurantId: string, restaurantName: string) => void;
 }
 
-export const RecommendationsSection = ({ onAddToCart }: Props) => {
+export const RecommendationsSection = (_props: Props) => {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const navigate = useNavigate();
 
   useEffect(() => {
     const saved = localStorage.getItem('biteful-order-history');
@@ -234,6 +188,8 @@ export const RecommendationsSection = ({ onAddToCart }: Props) => {
     }
   };
 
+  if (recommendations.length === 0) return null;
+
   const getIcon = (type: string) => {
     switch (type) {
       case 'reorder': return <RotateCcw className="w-4 h-4" />;
@@ -276,11 +232,7 @@ export const RecommendationsSection = ({ onAddToCart }: Props) => {
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: index * 0.1 }}
               className="bg-card rounded-2xl border border-border p-5 hover:border-primary/30 hover:shadow-lg transition-all cursor-pointer"
-              onClick={() => onAddToCart(
-                { id: `rec-${index}`, name: rec.itemName, price: rec.price, image: '', description: rec.reason },
-                rec.restaurantId,
-                rec.restaurant
-              )}
+              onClick={() => navigate(`/restaurant/${rec.restaurantId}`)}
             >
               <div className="flex items-start justify-between mb-3">
                 <div className={`px-2 py-1 rounded-lg text-xs font-bold flex items-center gap-1 ${getBadgeColor(rec.badge)}`}>

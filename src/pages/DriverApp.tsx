@@ -50,14 +50,14 @@ const ZoneMap = ({ isOnline, darkMode }: { isOnline: boolean; darkMode: boolean 
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
-    const map = L.map(containerRef.current, { zoomControl: false, attributionControl: false })
+    const map = L.map(containerRef.current, { zoomControl: false, attributionControl: true })
       .setView([49.2650, -123.1800], 12);
-    L.tileLayer(
-      darkMode
-        ? "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-        : "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-      { maxZoom: 18, subdomains: "abcd" }
-    ).addTo(map);
+    // OpenStreetMap tiles need no API key (CARTO now does). Dark mode darkens the same tiles with a filter.
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+      className: darkMode ? "boufet-dark-tiles" : "",
+    }).addTo(map);
 
     const zone: [number, number][] = [
       [49.2827, -123.1207], [49.2827, -123.0800], [49.2600, -123.0800],
