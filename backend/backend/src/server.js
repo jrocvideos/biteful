@@ -1953,10 +1953,21 @@ const KDS_PINS = {
   "1056": { id: "cb8b55eb-118b-4895-9277-93847a329533", name: "Burger Vault" },
 };
 
+// 6-digit PINs live in the KDS_PINS_JSON variable on Railway (never in this public repo):
+// {"123456": {"id": "<restaurant uuid>", "name": "Restaurant name"}}. The old 4-digit PINs above still work for now.
+const kdsPinsFromEnv = () => { try { return JSON.parse(process.env.KDS_PINS_JSON || "{}") || {}; } catch { return {}; } };
+const kdsPinTries = new Map();
 app.post("/api/kds/verify-pin", async (req, res) => {
-  const { pin } = req.body;
-  const restaurant = KDS_PINS[pin];
-  if (!restaurant) return res.status(401).json({ error: "Invalid PIN" });
+  const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket.remoteAddress || "?";
+  const t = kdsPinTries.get(ip);
+  if (t && Date.now() - t.since < 15 * 60 * 1000 && t.count >= 10) return res.status(429).json({ error: "Too many wrong PINs. Wait 15 minutes, or call Boufet." });
+  const pin = String(req.body?.pin ?? "").trim();
+  const restaurant = kdsPinsFromEnv()[pin] || KDS_PINS[pin];
+  if (!restaurant) {
+    kdsPinTries.set(ip, t && Date.now() - t.since < 15 * 60 * 1000 ? { since: t.since, count: t.count + 1 } : { since: Date.now(), count: 1 });
+    return res.status(401).json({ error: "Invalid PIN" });
+  }
+  kdsPinTries.delete(ip);
   const token = jwt.sign(
     { restaurant_id: restaurant.id, type: "kds" },
     JWT_SECRET,
