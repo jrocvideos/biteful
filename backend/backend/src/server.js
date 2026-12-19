@@ -383,6 +383,44 @@ app.post("/api/auth/reset-password", express.urlencoded({ extended: false }), as
 });
 
 // ==================== RESTAURANTS ====================
+// Postal code / ZIP lookup with no API key (Zippopotam.us, free). Used by the website when no Google Maps
+// key is configured. Canadian codes are looked up by their first 3 characters (the area), which is
+// precise enough to list nearby restaurants. Results are cached in memory.
+const geoCache = new Map();
+app.get("/api/geo/postal", async (req, res) => {
+  const raw = String(req.query.code || "").trim().toUpperCase().replace(/\s+/g, "");
+  let country, key;
+  if (/^[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z]\d[ABCEGHJ-NPRSTV-Z]\d$/.test(raw)) { country = "CA"; key = raw.slice(0, 3); }
+  else if (/^\d{5}(-?\d{4})?$/.test(raw)) { country = "US"; key = raw.slice(0, 5); }
+  else return res.status(400).json({ error: "Enter a valid Canadian postal code or U.S. ZIP code.", code: "INVALID_POSTAL_CODE" });
+  const ck = `${country}:${key}`;
+  const hit = geoCache.get(ck);
+  if (hit && Date.now() - hit.at < 7 * 24 * 3600 * 1000) return res.json(hit.data);
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 6000);
+    const r = await fetch(`https://api.zippopotam.us/${country}/${key}`, { signal: ctl.signal }).finally(() => clearTimeout(timer));
+    if (r.status === 404) return res.status(404).json({ error: "We could not find that postal code or ZIP code.", code: "LOCATION_NOT_FOUND" });
+    if (!r.ok) throw new Error(`lookup ${r.status}`);
+    const j = await r.json();
+    const places = Array.isArray(j.places) ? j.places : [];
+    const pts = places.map((p) => ({ lat: Number(p.latitude), lng: Number(p.longitude) })).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
+    if (!pts.length) return res.status(404).json({ error: "We could not find that postal code or ZIP code.", code: "LOCATION_NOT_FOUND" });
+    const latitude = pts.reduce((a, p) => a + p.lat, 0) / pts.length;
+    const longitude = pts.reduce((a, p) => a + p.lng, 0) / pts.length;
+    const first = places[0] || {};
+    const locality = String(first["place name"] || "").split("(")[0].trim();
+    const region = String(first["state abbreviation"] || j["country abbreviation"] || "");
+    const data = { country, area: key, latitude, longitude, locality, region, displayName: [locality, region, country === "CA" ? "Canada" : "USA"].filter(Boolean).join(", ") };
+    geoCache.set(ck, { at: Date.now(), data });
+    if (geoCache.size > 5000) geoCache.delete(geoCache.keys().next().value);
+    res.json(data);
+  } catch (e) {
+    console.error("[GEO] postal lookup failed:", e.message);
+    res.status(502).json({ error: "Location search is temporarily unavailable. Please try again.", code: "LOCATION_LOOKUP_FAILED" });
+  }
+});
+
 app.get("/api/restaurants", async (req, res) => {
   const { lat, lng, radius = 10 } = req.query;
   try {
