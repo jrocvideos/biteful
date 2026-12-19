@@ -53,6 +53,7 @@ const EN = {
   available: 'Available', soldOut: 'Sold out', loading: 'Loading…',
   helpTitle: 'Help', callUs: (p: string) => `Call Boufet: ${p}`, stuck: "Still stuck? We'll call you back.", whatsWrong: "What's wrong?",
   phone: 'Phone number to call back', requestCall: 'Request a call', sent: "Sent. We'll call you shortly.", close: 'Close',
+  helpEmail: 'Email for updates (optional)', sentRef: (ref: string, mailed: boolean) => `Sent (#${ref}). We'll call you back.${mailed ? ' A confirmation with quick fixes is in your email.' : ''}`,
   nothingToRecall: 'Nothing to recall',
   savedOffline: (n: number) => `${n} tap${n === 1 ? '' : 's'} saved on this tablet. ${n === 1 ? 'It' : 'They'} will sync when the internet is back.`,
   syncing: (n: number) => `Back online. Syncing ${n} saved tap${n === 1 ? '' : 's'}…`, skipped: (n: number) => `${n} saved tap${n === 1 ? ' was' : 's were'} already done on another screen.`,
@@ -87,6 +88,7 @@ const FR: typeof EN = {
   available: 'Disponible', soldOut: 'Épuisé', loading: 'Chargement…',
   helpTitle: 'Aide', callUs: (p: string) => `Appelez Boufet : ${p}`, stuck: 'Toujours bloqué? On vous rappelle.', whatsWrong: 'Quel est le problème?',
   phone: 'Numéro où vous rappeler', requestCall: 'Demander un appel', sent: 'Envoyé. On vous rappelle sous peu.', close: 'Fermer',
+  helpEmail: 'Courriel pour le suivi (facultatif)', sentRef: (ref: string, mailed: boolean) => `Envoyé (n° ${ref}). On vous rappelle.${mailed ? ' Une confirmation avec des solutions rapides est dans vos courriels.' : ''}`,
   nothingToRecall: 'Rien à rappeler',
   savedOffline: (n: number) => `${n} action${n === 1 ? '' : 's'} sauvegardée${n === 1 ? '' : 's'} sur cette tablette. Synchronisation au retour d'Internet.`,
   syncing: (n: number) => `De retour en ligne. Synchronisation de ${n} action${n === 1 ? '' : 's'}…`, skipped: (n: number) => `${n} action${n === 1 ? ' était' : 's étaient'} déjà faite${n === 1 ? '' : 's'} sur un autre écran.`,
@@ -393,13 +395,16 @@ const HelpSheet = ({ onClose, session, t }: { onClose: () => void; session: Sess
   const [supportPhone, setSupportPhone] = useState<string | null>(null);
   const [topic, setTopic] = useState('');
   const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState(() => { try { return localStorage.getItem('boufet_kds_help_email') || ''; } catch { return ''; } });
   const [state, setState] = useState<string>('');
+  const [sentMsg, setSentMsg] = useState('');
   const h = { Authorization: `Bearer ${session.token}`, 'Content-Type': 'application/json' };
   useEffect(() => { fetch(`${API_URL}/api/kds/me`, { headers: h }).then((r) => r.json()).then((d) => setSupportPhone(d.support_phone || null)).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const send = async () => {
     setState('sending');
-    const r = await fetch(`${API_URL}/api/kds/help-request`, { method: 'POST', headers: h, body: JSON.stringify({ topic: (topic || 'Kitchen screen').slice(0, 100), details: topic, callback_phone: phone }) }).catch(() => null);
+    const r = await fetch(`${API_URL}/api/kds/help-request`, { method: 'POST', headers: h, body: JSON.stringify({ topic: (topic || 'Kitchen screen').slice(0, 100), details: topic, callback_phone: phone, contact_email: email.trim(), lang: t === FR ? 'fr' : 'en' }) }).catch(() => null);
     const d = r ? await r.json().catch(() => ({})) : {};
+    if (r?.ok) { try { if (email.trim()) localStorage.setItem('boufet_kds_help_email', email.trim()); } catch { /* storage off */ } setSentMsg(d.ref ? t.sentRef(d.ref, !!d.emailed) : t.sent); }
     setState(r?.ok ? 'sent' : d.error || t.noConnTry);
   };
   const input = 'min-h-12 w-full rounded-lg bg-[var(--k-bg)] border border-[var(--k-line)] px-3 mb-2';
@@ -416,7 +421,8 @@ const HelpSheet = ({ onClose, session, t }: { onClose: () => void; session: Sess
       <div className="font-bold mb-2">{t.stuck}</div>
       <input value={topic} onChange={(e) => setTopic(e.target.value)} maxLength={300} placeholder={t.whatsWrong} className={input} />
       <input value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={40} placeholder={t.phone} inputMode="tel" className={input} />
-      {state === 'sent' ? <p className="text-emerald-600 font-bold">{t.sent}</p> : (
+      <input value={email} onChange={(e) => setEmail(e.target.value)} maxLength={255} placeholder={t.helpEmail} inputMode="email" type="email" className={input} />
+      {state === 'sent' ? <p className="text-emerald-600 font-bold">{sentMsg || t.sent}</p> : (
         <>
           {state && state !== 'sending' && <p className="text-red-500 mb-2">{state}</p>}
           <button disabled={state === 'sending' || phone.replace(/\D/g, '').length < 7} onClick={send} className={`${btn} w-full bg-[var(--k-accent)] text-[var(--k-on-accent)]`}>{t.requestCall}</button>

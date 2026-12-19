@@ -259,6 +259,18 @@ const off1 = await call("POST", "/api/kitchen/tickets", { id: offId, source: "ph
 const off2 = await call("POST", "/api/kitchen/tickets", { id: offId, source: "phone", label: "Offline phone order", items: [{ name: "Wings", quantity: 2 }] }, kt);
 const offCount = (await call("GET", "/api/kitchen/orders", null, kt)).b?.orders?.filter((o) => o.id === offId).length;
 ok("Offline: a ticket made offline syncs once, even if the tablet sends it twice", off1.s === 201 && off2.s === 200 && offCount === 1, `${off1.s} ${off2.s} ${offCount}`);
+const hr = await call("POST", "/api/kds/help-request", { topic: "Frozen", details: "smoke", callback_phone: "6045550100", contact_email: `kitchen-${run}@staging.test`, lang: "fr" }, kt);
+ok("Help: kitchen request is saved with a reference number", hr.s === 200 && /^[0-9A-F]{6}$/.test(hr.b?.ref || ""), `${hr.s} ${hr.b?.error || ""}`);
+const badEmail = await call("POST", "/api/kds/help-request", { topic: "Frozen", callback_phone: "6045550100", contact_email: "not-an-email" }, kt);
+ok("Help: a bad email address is refused", badEmail.s === 400);
+const hl = (await call("GET", "/api/admin/kds-help", null, admin.token)).b || [];
+const mineH = hl.find((h) => h.contact_email === `kitchen-${run}@staging.test`);
+ok("Help: admin sees the request with the restaurant's email and language", !!mineH && mineH.lang === "fr" && mineH.status === "open");
+const res1 = await call("POST", `/api/admin/kds-help/${mineH?.id}/resolve`, { note: "Restarted the tablet" }, admin.token);
+const res2 = await call("POST", `/api/admin/kds-help/${mineH?.id}/resolve`, { note: "again" }, admin.token);
+const after = ((await call("GET", "/api/admin/kds-help", null, admin.token)).b || []).find((h) => h.id === mineH?.id);
+ok("Help: resolving saves what fixed it, and resolving twice doesn't email twice", res1.s === 200 && res1.b?.found === true && res2.b?.found === false && after?.status === "resolved" && after?.resolution === "Restarted the tablet", `${res1.s} ${res2.b?.found}`);
+ok("Help: customers can't see or resolve kitchen requests", (await call("GET", "/api/admin/kds-help", null, cust.token)).s === 403 && (await call("POST", `/api/admin/kds-help/${mineH?.id}/resolve`, {}, cust.token)).s === 403);
 const denied = await call("GET", "/api/biz/prospects", null, cust.token);
 ok("Customers can't open the Business Hub", denied.s === 403);
 const fp = await call("POST", "/api/auth/forgot-password", { email: drivers[0].email });

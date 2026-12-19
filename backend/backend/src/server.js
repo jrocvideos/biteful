@@ -56,7 +56,7 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "sk_test_placeholder"
 // Railway's Hobby plan blocks outbound SMTP (ports 25/465/587), so email goes out over HTTPS:
 // BREVO_API_KEY (preferred), RESEND_API_KEY or SENDGRID_API_KEY. The sender is FROM_EMAIL and must be verified
 // with that provider. Throws on failure so callers can log the reason.
-const sendEmail = async ({ to, subject, html, text }) => {
+const sendEmail = async ({ to, subject, html, text, replyTo }) => {
   assertExternalSideEffectAllowed(runtime);
   const fromAddr = process.env.FROM_EMAIL || process.env.NOTIFY_EMAIL_1 || "friendlyconcierge@protonmail.com";
   const recipients = String(to).split(",").map((t) => t.trim()).filter(Boolean);
@@ -67,6 +67,7 @@ const sendEmail = async ({ to, subject, html, text }) => {
       body: JSON.stringify({
         sender: { name: "Boufet", email: fromAddr },
         to: recipients.map((email) => ({ email })),
+        ...(replyTo ? { replyTo: { email: replyTo } } : {}),
         subject,
         ...(html ? { htmlContent: html } : {}),
         ...(text ? { textContent: text } : {}),
@@ -79,7 +80,7 @@ const sendEmail = async ({ to, subject, html, text }) => {
     const r = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: `Boufet <${fromAddr}>`, to: recipients, subject, html, text }),
+      body: JSON.stringify({ from: `Boufet <${fromAddr}>`, to: recipients, subject, html, text, ...(replyTo ? { reply_to: replyTo } : {}) }),
     });
     if (!r.ok) throw new Error(`Resend ${r.status}: ${(await r.text()).slice(0, 300)}`);
     return;
@@ -94,6 +95,7 @@ const sendEmail = async ({ to, subject, html, text }) => {
       body: JSON.stringify({
         personalizations: [{ to: recipients.map((email) => ({ email })) }],
         from: { email: fromAddr, name: "Boufet" },
+        ...(replyTo ? { reply_to: { email: replyTo } } : {}),
         subject,
         content,
       }),
@@ -2669,6 +2671,9 @@ async function ensureKdsHelpTable() {
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     resolved_at TIMESTAMPTZ
   )`);
+  await pool.query("ALTER TABLE kds_help_requests ADD COLUMN IF NOT EXISTS contact_email VARCHAR(255)");
+  await pool.query("ALTER TABLE kds_help_requests ADD COLUMN IF NOT EXISTS lang VARCHAR(2)");
+  await pool.query("ALTER TABLE kds_help_requests ADD COLUMN IF NOT EXISTS resolution TEXT");
 }
 
 async function ensureKdsPinsTable() {
@@ -3504,31 +3509,93 @@ app.get("/api/kds/me", kdsAuth, async (req, res) => {
 });
 
 // Built-in help: when the kitchen screen's step-by-step fixes don't work, the restaurant asks for a callback.
+// Kitchen help: saved, shown live on the CGO dashboard, emailed to ops, and (if the kitchen gave an
+// email) a confirmation with the quick fixes goes to the restaurant, so they are never left waiting.
+const SUPPORT_REPLY_TO = process.env.SUPPORT_EMAIL || "support@boufet.com";
+const KDS_HELP_TEXT = {
+  en: {
+    subject: (ref) => `We got your request (#${ref}) – Boufet Kitchen support`,
+    hello: (name) => `Hi ${name},`,
+    got: (topic) => `We received your request about: <b>${topic}</b>. A Boufet team member will call you back at the number you gave.`,
+    meanwhile: "While you wait, these fix most problems:",
+    fixes: [
+      ["Red OFFLINE bar", "Keep cooking from the tickets on screen. Taps are saved and sync when the Wi-Fi is back. Check the router."],
+      ["Screen frozen", "Close the app and open it again. Orders are saved on Boufet."],
+      ["No chime", "Tap Sound to On and turn up the tablet volume."],
+      ["Locked out", "Too many wrong PINs lock the screen for 15 minutes."],
+      ["Accept is greyed out", "Read the allergy note and tap \u201cI've read\u201d."],
+    ],
+    reply: (e) => `Fixed already, or need to add something? Reply to this email or write to ${e}.`,
+    resolvedSubject: (ref) => `Resolved: your Boufet Kitchen request (#${ref})`,
+    resolved: (topic) => `Your request about <b>${topic}</b> has been marked resolved.`,
+    note: "What we did:",
+    reopen: (e) => `Still not working? Reply to this email or write to ${e} and we'll jump back on it.`,
+    sign: "The Boufet team",
+  },
+  fr: {
+    subject: (ref) => `Demande reçue (n° ${ref}) – Soutien Boufet Cuisine`,
+    hello: (name) => `Bonjour ${name},`,
+    got: (topic) => `Nous avons reçu votre demande au sujet de : <b>${topic}</b>. Un membre de l'équipe Boufet vous rappellera au numéro indiqué.`,
+    meanwhile: "En attendant, ces solutions règlent la plupart des problèmes :",
+    fixes: [
+      ["Barre rouge HORS LIGNE", "Continuez à cuisiner à partir des billets affichés. Les touches sont gardées et se synchronisent au retour du Wi-Fi. Vérifiez le routeur."],
+      ["Écran figé", "Fermez l'appli et rouvrez-la. Les commandes sont gardées chez Boufet."],
+      ["Pas de son", "Mettez Son sur Activé et montez le volume de la tablette."],
+      ["Écran verrouillé", "Trop de NIP erronés verrouillent l'écran 15 minutes."],
+      ["Accepter est grisé", "Lisez la note d'allergie et touchez « J'ai lu »."],
+    ],
+    reply: (e) => `Déjà réglé ou autre chose à ajouter? Répondez à ce courriel ou écrivez à ${e}.`,
+    resolvedSubject: (ref) => `Réglé : votre demande Boufet Cuisine (n° ${ref})`,
+    resolved: (topic) => `Votre demande au sujet de <b>${topic}</b> est marquée comme réglée.`,
+    note: "Ce que nous avons fait :",
+    reopen: (e) => `Toujours un problème? Répondez à ce courriel ou écrivez à ${e} et nous reprenons le dossier.`,
+    sign: "L'équipe Boufet",
+  },
+};
+const helpRef = (id) => String(id).slice(0, 6).toUpperCase();
+const helpEmailWrap = (body) => `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#0f172a">
+  <div style="background:#0b7d71;padding:18px 22px;border-radius:12px 12px 0 0;color:#fff;font-size:20px;font-weight:700">Boufet Kitchen</div>
+  <div style="border:1px solid #e2e8f0;border-top:0;padding:22px;border-radius:0 0 12px 12px;line-height:1.5">${body}</div></div>`;
+
 app.post("/api/kds/help-request", kdsAuth, async (req, res) => {
   const clean = (v, max) => String(v ?? "").trim().slice(0, max);
   const topic = clean(req.body.topic, 100), details = clean(req.body.details, 1000), phone = clean(req.body.callback_phone, 40);
+  const email = clean(req.body.contact_email, 255).toLowerCase();
+  const lang = req.body.lang === "fr" ? "fr" : "en";
   if (!topic || !/[0-9]{7,}/.test(phone.replace(/\D/g, ""))) return res.status(400).json({ error: "Add a phone number we can call back" });
+  if (email && !EMAIL_RE.test(email)) return res.status(400).json({ error: "Check the email address" });
   try {
     const r = await pool.query("SELECT name FROM restaurants WHERE id = $1", [req.kds.restaurant_id]);
     const name = r.rows[0]?.name || "A restaurant";
     const id = uuidv4();
     await pool.query(
-      "INSERT INTO kds_help_requests (id, restaurant_id, topic, details, callback_phone) VALUES ($1,$2,$3,$4,$5)",
-      [id, req.kds.restaurant_id, topic, details, phone]
+      "INSERT INTO kds_help_requests (id, restaurant_id, topic, details, callback_phone, contact_email, lang) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+      [id, req.kds.restaurant_id, topic, details, phone, email || null, lang]
     );
-    io.to("cgo").emit("kds_help", { id, restaurant_name: name, topic, details, callback_phone: phone, created_at: new Date().toISOString() });
+    io.to("cgo").emit("kds_help", { id, restaurant_name: name, topic, details, callback_phone: phone, contact_email: email || null, created_at: new Date().toISOString() });
     sendEmail({
-      from: MAIL_FROM,
       to: process.env.OPS_EMAIL || "friendlyconcierge@protonmail.com",
       subject: `Kitchen help needed: ${name} (${topic})`.slice(0, 150),
-      html: `<p><b>${escapeHtml(name)}</b> needs help with: <b>${escapeHtml(topic)}</b></p><p>${escapeHtml(details) || "(no details)"}</p><p>Call back: <b>${escapeHtml(phone)}</b></p>`,
-    }).catch(e => console.error("[KDS HELP] email failed:", e.message));
-    res.json({ ok: true });
+      html: `<p><b>${escapeHtml(name)}</b> needs help with: <b>${escapeHtml(topic)}</b></p><p>${escapeHtml(details) || "(no details)"}</p><p>Call back: <b>${escapeHtml(phone)}</b>${email ? ` · Email: ${escapeHtml(email)}` : ""}</p><p>Ref #${helpRef(id)}</p>`,
+    }).catch(e => console.error("[KDS HELP] ops email failed:", e.message));
+    let emailed = false;
+    if (email) {
+      const T = KDS_HELP_TEXT[lang];
+      const fixes = T.fixes.map(([k, v]) => `<li style="margin-bottom:6px"><b>${k}</b>: ${v}</li>`).join("");
+      emailed = await sendEmail({
+        to: email,
+        replyTo: SUPPORT_REPLY_TO,
+        subject: T.subject(helpRef(id)),
+        html: helpEmailWrap(`<p>${T.hello(escapeHtml(name))}</p><p>${T.got(escapeHtml(topic))}</p><p><b>${T.meanwhile}</b></p><ul>${fixes}</ul><p>${T.reply(SUPPORT_REPLY_TO)}</p><p>${T.sign}</p>`),
+        text: `${T.hello(name)}\n\n${T.got(topic).replace(/<[^>]+>/g, "")}\n\n${T.meanwhile}\n${T.fixes.map(([k, v]) => `- ${k}: ${v}`).join("\n")}\n\n${T.reply(SUPPORT_REPLY_TO)}\n\n${T.sign}`,
+      }).then(() => true).catch(e => { console.error("[KDS HELP] restaurant email failed:", e.message); return false; });
+    }
+    res.json({ ok: true, ref: helpRef(id), emailed });
   } catch (e) { res.status(500).json({ error: "Couldn't send. Try again in a minute." }); }
 });
 
 app.get("/api/admin/kds-help", auth, async (req, res) => {
-  if (req.user.role !== "admin") return res.status(403).json({ error: "Admins only" });
+  if (!["admin", "cgo"].includes(req.user.role)) return res.status(403).json({ error: "Admins only" });
   const r = await pool.query(
     `SELECT h.*, r.name AS restaurant_name FROM kds_help_requests h LEFT JOIN restaurants r ON r.id = h.restaurant_id
      ORDER BY (h.status = 'open') DESC, h.created_at DESC LIMIT 50`
@@ -3537,9 +3604,27 @@ app.get("/api/admin/kds-help", auth, async (req, res) => {
 });
 
 app.post("/api/admin/kds-help/:id/resolve", auth, async (req, res) => {
-  if (req.user.role !== "admin") return res.status(403).json({ error: "Admins only" });
-  await pool.query("UPDATE kds_help_requests SET status = 'resolved', resolved_at = NOW() WHERE id = $1", [req.params.id]).catch(() => {});
-  res.json({ ok: true });
+  if (!["admin", "cgo"].includes(req.user.role)) return res.status(403).json({ error: "Admins only" });
+  const note = String(req.body?.note ?? "").trim().slice(0, 1000);
+  const r = await pool.query(
+    `UPDATE kds_help_requests SET status = 'resolved', resolved_at = NOW(), resolution = NULLIF($2, '')
+     WHERE id = $1 AND status <> 'resolved' RETURNING *`, [req.params.id, note]
+  ).catch(() => ({ rows: [] }));
+  const h = r.rows[0];
+  let emailed = false;
+  if (h?.contact_email) {
+    const T = KDS_HELP_TEXT[h.lang === "fr" ? "fr" : "en"];
+    const rn = await pool.query("SELECT name FROM restaurants WHERE id = $1", [h.restaurant_id]).catch(() => ({ rows: [] }));
+    const name = rn.rows[0]?.name || "there";
+    emailed = await sendEmail({
+      to: h.contact_email,
+      replyTo: SUPPORT_REPLY_TO,
+      subject: T.resolvedSubject(helpRef(h.id)),
+      html: helpEmailWrap(`<p>${T.hello(escapeHtml(name))}</p><p>${T.resolved(escapeHtml(h.topic))}</p>${note ? `<p><b>${T.note}</b><br>${escapeHtml(note)}</p>` : ""}<p>${T.reopen(SUPPORT_REPLY_TO)}</p><p>${T.sign}</p>`),
+      text: `${T.hello(name)}\n\n${T.resolved(h.topic).replace(/<[^>]+>/g, "")}\n${note ? `\n${T.note}\n${note}\n` : ""}\n${T.reopen(SUPPORT_REPLY_TO)}\n\n${T.sign}`,
+    }).then(() => true).catch(e => { console.error("[KDS HELP] resolve email failed:", e.message); return false; });
+  }
+  res.json({ ok: true, found: !!h, emailed });
 });
 
 // Menu with sold-out switches.

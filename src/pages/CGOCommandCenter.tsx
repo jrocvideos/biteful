@@ -118,13 +118,21 @@ const KdsHelpPanel = () => {
   const headers = { Authorization: `Bearer ${localStorage.getItem('boufet_token') || ''}`, 'Content-Type': 'application/json' };
   const load = () => fetch(`${API_URL}/api/admin/kds-help`, { headers }).then(r => r.ok ? r.json() : []).then(d => setRows(Array.isArray(d) ? d : [])).catch(() => {});
   useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, []);
-  const resolve = async (id: string) => { await fetch(`${API_URL}/api/admin/kds-help/${id}/resolve`, { method: 'POST', headers }).catch(() => {}); load(); };
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [msg, setMsg] = useState('');
+  const resolve = async (r: any) => {
+    const res = await fetch(`${API_URL}/api/admin/kds-help/${r.id}/resolve`, { method: 'POST', headers, body: JSON.stringify({ note: notes[r.id] || '' }) }).catch(() => null);
+    const d = res ? await res.json().catch(() => ({})) : {};
+    setMsg(d.emailed ? `Resolved. ${r.restaurant_name || 'The restaurant'} was emailed at ${r.contact_email}.` : r.contact_email ? 'Resolved, but the email did not send. Email them yourself.' : 'Resolved. They left no email, so call to tell them.');
+    load();
+  };
   const open = rows.filter(r => r.status === 'open');
   return (
     <div className="px-4 pt-4 max-w-7xl mx-auto">
       <div className={`rounded-xl p-4 border ${open.length ? 'bg-red-950/40 border-red-700/50' : 'bg-slate-800 border-slate-700'}`}>
         <h3 className="font-bold mb-1">Kitchen help requests {open.length ? <span className="ml-2 px-2 py-0.5 rounded-full bg-red-500 text-white text-xs">{open.length} open</span> : null}</h3>
-        <p className="text-xs text-slate-400 mb-3">Sent from a kitchen screen when the built-in fixes didn't work. Call them back, then mark it done.</p>
+        <p className="text-xs text-slate-400 mb-3">Sent from a kitchen screen when the built-in fixes didn't work. Call them back, write what you did, then resolve: they get an email.</p>
+        {msg ? <p className="text-xs text-emerald-400 mb-2">{msg}</p> : null}
         {rows.length === 0 ? <p className="text-sm text-slate-500">No requests yet.</p> : (
           <div className="space-y-2">
             {rows.slice(0, 10).map(r => (
@@ -132,10 +140,13 @@ const KdsHelpPanel = () => {
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-semibold">{r.restaurant_name || 'Restaurant'} · {r.topic}</p>
                   {r.details ? <p className="text-xs text-slate-400 truncate">{r.details}</p> : null}
-                  <p className="text-xs text-slate-500">{new Date(r.created_at).toLocaleString()}</p>
+                  <p className="text-xs text-slate-500">{new Date(r.created_at).toLocaleString()} · #{String(r.id).slice(0, 6).toUpperCase()}{r.contact_email ? ` · ${r.contact_email}` : ''}</p>
+                  {r.status !== 'open' && r.resolution ? <p className="text-xs text-slate-400">Fix: {r.resolution}</p> : null}
+                  {r.status === 'open' ? <input value={notes[r.id] || ''} onChange={e => setNotes({ ...notes, [r.id]: e.target.value })} maxLength={1000} placeholder="What fixed it? (sent to the restaurant)" className="mt-2 w-full rounded-lg bg-slate-800 border border-slate-700 px-2 py-1.5 text-sm" /> : null}
                 </div>
                 <a href={`tel:${String(r.callback_phone).replace(/[^+\d]/g, '')}`} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-sm font-semibold text-center">Call {r.callback_phone}</a>
-                {r.status === 'open' ? <button onClick={() => resolve(r.id)} className="px-3 py-1.5 rounded-lg bg-slate-700 text-sm">Mark done</button> : <span className="text-xs text-slate-500">Done</span>}
+                {r.contact_email ? <a href={`mailto:${r.contact_email}?subject=${encodeURIComponent(`Your Boufet Kitchen request #${String(r.id).slice(0, 6).toUpperCase()}`)}`} className="px-3 py-1.5 rounded-lg bg-slate-700 text-sm text-center">Email</a> : null}
+                {r.status === 'open' ? <button onClick={() => resolve(r)} className="px-3 py-1.5 rounded-lg bg-teal-700 text-sm">{r.contact_email ? 'Resolve & email' : 'Resolve'}</button> : <span className="text-xs text-slate-500">Resolved</span>}
               </div>
             ))}
           </div>
