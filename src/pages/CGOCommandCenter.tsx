@@ -138,10 +138,10 @@ const KdsHelpPanel = () => {
             {rows.slice(0, 10).map(r => (
               <div key={r.id} className={`flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg p-3 ${r.status === 'open' ? 'bg-slate-900' : 'bg-slate-900/40 opacity-60'}`}>
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-semibold">{r.restaurant_name || 'Restaurant'} · {r.topic}</p>
+                  <p className="text-sm font-semibold">{r.escalated_at && r.status === 'open' ? <span className="mr-2 px-2 py-0.5 rounded bg-red-600 text-white text-xs">STILL BROKEN</span> : null}{r.restaurant_name || 'Restaurant'} · {r.topic}</p>
                   {r.details ? <p className="text-xs text-slate-400 truncate">{r.details}</p> : null}
                   <p className="text-xs text-slate-500">{new Date(r.created_at).toLocaleString()} · #{String(r.id).slice(0, 6).toUpperCase()}{r.contact_email ? ` · ${r.contact_email}` : ''}</p>
-                  {r.status !== 'open' && r.resolution ? <p className="text-xs text-slate-400">Fix: {r.resolution}</p> : null}
+                  {r.status !== 'open' ? <p className="text-xs text-slate-400">{r.resolved_by === 'kitchen' || r.resolved_by === 'email_link' ? 'Kitchen confirmed it works' : 'Resolved by staff'}{r.resolution ? ` · ${r.resolution}` : ''}</p> : null}
                   {r.status === 'open' ? <input value={notes[r.id] || ''} onChange={e => setNotes({ ...notes, [r.id]: e.target.value })} maxLength={1000} placeholder="What fixed it? (sent to the restaurant)" className="mt-2 w-full rounded-lg bg-slate-800 border border-slate-700 px-2 py-1.5 text-sm" /> : null}
                 </div>
                 <a href={`tel:${String(r.callback_phone).replace(/[^+\d]/g, '')}`} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-sm font-semibold text-center">Call {r.callback_phone}</a>

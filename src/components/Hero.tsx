@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { FormEvent, useState } from 'react';
 import { useCity } from '../hooks/useCity';
 import { normalizePostalCode } from '../lib/postalCode';
-import { CUSTOMER_POSTAL_STORAGE_KEY } from '../hooks/useNearbyRestaurants';
+import { CUSTOMER_POSTAL_STORAGE_KEY, clearCustomerLocation, customerLocationLabel, useCustomerLocation } from '../hooks/useNearbyRestaurants';
 
 export const Hero = () => {
   const { city, setCity, cities } = useCity();
@@ -12,6 +12,9 @@ export const Hero = () => {
   const [postalCode, setPostalCode] = useState("");
   const [locationError, setLocationError] = useState("");
   const navigate = useNavigate();
+  // Same place the header shows: the customer's own postal code wins over the default city.
+  const { location: customerLocation, postalCode: customerPostalCode } = useCustomerLocation();
+  const chosenPlace = customerLocation ? customerLocationLabel(customerLocation) : customerPostalCode;
 
   const findRestaurants = (event: FormEvent) => {
     event.preventDefault();
@@ -41,16 +44,24 @@ export const Hero = () => {
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-primary/10 text-primary text-sm font-medium hover:bg-primary/20 transition-colors"
               >
                 <MapPin className="w-4 h-4" />
-                {city.name} — {city.neighborhoods}
+                {chosenPlace ? `Delivering near ${chosenPlace}` : `${city.name} — ${city.neighborhoods}`}
                 <ChevronDown className={`w-3 h-3 transition-transform ${showCityMenu ? 'rotate-180' : ''}`} />
               </button>
 
               {showCityMenu && (
                 <div className="absolute top-full left-0 mt-2 bg-card rounded-xl border border-border shadow-xl p-2 z-50 min-w-[220px]">
+                  {chosenPlace && (
+                    <button
+                      onClick={() => { clearCustomerLocation(); setShowCityMenu(false); document.getElementById('hero-postal-code')?.focus(); }}
+                      className="w-full text-left px-3 py-2.5 rounded-lg text-sm text-primary font-medium hover:bg-muted"
+                    >
+                      Use a different postal code
+                    </button>
+                  )}
                   {cities.map((c) => (
                     <button
                       key={c.id}
-                      onClick={() => { setCity(c); setShowCityMenu(false); }}
+                      onClick={() => { setCity(c); clearCustomerLocation(); setShowCityMenu(false); }}
                       className={`w-full text-left px-3 py-2.5 rounded-lg text-sm transition-colors ${city.id === c.id ? 'bg-primary/10 text-primary font-medium' : 'text-muted-foreground hover:bg-muted'}`}
                     >
                       <p className="font-medium">{c.name}</p>

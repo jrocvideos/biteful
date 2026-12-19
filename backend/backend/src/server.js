@@ -2674,6 +2674,9 @@ async function ensureKdsHelpTable() {
   await pool.query("ALTER TABLE kds_help_requests ADD COLUMN IF NOT EXISTS contact_email VARCHAR(255)");
   await pool.query("ALTER TABLE kds_help_requests ADD COLUMN IF NOT EXISTS lang VARCHAR(2)");
   await pool.query("ALTER TABLE kds_help_requests ADD COLUMN IF NOT EXISTS resolution TEXT");
+  await pool.query("ALTER TABLE kds_help_requests ADD COLUMN IF NOT EXISTS resolved_by VARCHAR(20)");
+  await pool.query("ALTER TABLE kds_help_requests ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMPTZ");
+  await pool.query("ALTER TABLE kds_help_requests ADD COLUMN IF NOT EXISTS checkin_sent_at TIMESTAMPTZ");
 }
 
 async function ensureKdsPinsTable() {
@@ -3531,6 +3534,10 @@ const KDS_HELP_TEXT = {
     note: "What we did:",
     reopen: (e) => `Still not working? Reply to this email or write to ${e} and we'll jump back on it.`,
     sign: "The Boufet team",
+    fixedLink: "It's working now",
+    checkinSubject: (ref) => `Is your kitchen screen working now? (#${ref})`,
+    checkin: (topic) => `Checking in on your request about <b>${topic}</b>. If it's working now, tap the button below and we'll close it. If not, reply to this email and we'll call you.`,
+    byKitchen: "Fixed by the kitchen",
   },
   fr: {
     subject: (ref) => `Demande reçue (n° ${ref}) – Soutien Boufet Cuisine`,
@@ -3550,9 +3557,44 @@ const KDS_HELP_TEXT = {
     note: "Ce que nous avons fait :",
     reopen: (e) => `Toujours un problème? Répondez à ce courriel ou écrivez à ${e} et nous reprenons le dossier.`,
     sign: "L'équipe Boufet",
+    fixedLink: "Ça fonctionne maintenant",
+    checkinSubject: (ref) => `Votre écran de cuisine fonctionne-t-il? (n° ${ref})`,
+    checkin: (topic) => `Petit suivi de votre demande au sujet de <b>${topic}</b>. Si tout fonctionne, touchez le bouton ci-dessous et nous fermerons la demande. Sinon, répondez à ce courriel et nous vous rappellerons.`,
+    byKitchen: "Réglé par la cuisine",
   },
 };
 const helpRef = (id) => String(id).slice(0, 6).toUpperCase();
+// One-click "it's working now" link in emails: an HMAC of the request id, so only the emailed link closes it.
+const helpFixToken = (id) => crypto.createHmac("sha256", JWT_SECRET).update(`kds-help-fixed:${id}`).digest("hex").slice(0, 32);
+const helpFixUrl = (id) => `${API_PUBLIC_URL}/api/kds/help/${id}/fixed?t=${helpFixToken(id)}`;
+const helpFixButton = (id, T) => `<p style="margin:18px 0"><a href="${helpFixUrl(id)}" style="background:#0b7d71;color:#fff;padding:12px 18px;border-radius:10px;text-decoration:none;font-weight:700">✓ ${T.fixedLink}</a></p>`;
+
+// Close a help request once, whoever closes it (CGO, the kitchen screen, or the email link), and tell the restaurant.
+// Returns null if it was already closed, so nobody is emailed twice.
+const resolveKdsHelp = async (id, note, by) => {
+  const r = await pool.query(
+    `UPDATE kds_help_requests SET status = 'resolved', resolved_at = NOW(), resolution = COALESCE(NULLIF($2, ''), resolution), resolved_by = $3
+     WHERE id = $1 AND status <> 'resolved' RETURNING *`, [id, note || "", by]
+  ).catch(() => ({ rows: [] }));
+  const h = r.rows[0];
+  if (!h) return null;
+  io.to("cgo").emit("kds_help_resolved", { id: h.id, by });
+  let emailed = false;
+  // The kitchen told us itself, so it doesn't need an email saying so.
+  if (h.contact_email && by !== "kitchen" && by !== "email_link") {
+    const T = KDS_HELP_TEXT[h.lang === "fr" ? "fr" : "en"];
+    const rn = await pool.query("SELECT name FROM restaurants WHERE id = $1", [h.restaurant_id]).catch(() => ({ rows: [] }));
+    const name = rn.rows[0]?.name || "there";
+    emailed = await sendEmail({
+      to: h.contact_email,
+      replyTo: SUPPORT_REPLY_TO,
+      subject: T.resolvedSubject(helpRef(h.id)),
+      html: helpEmailWrap(`<p>${T.hello(escapeHtml(name))}</p><p>${T.resolved(escapeHtml(h.topic))}</p>${h.resolution ? `<p><b>${T.note}</b><br>${escapeHtml(h.resolution)}</p>` : ""}<p>${T.reopen(SUPPORT_REPLY_TO)}</p><p>${T.sign}</p>`),
+      text: `${T.hello(name)}\n\n${T.resolved(h.topic).replace(/<[^>]+>/g, "")}\n${h.resolution ? `\n${T.note}\n${h.resolution}\n` : ""}\n${T.reopen(SUPPORT_REPLY_TO)}\n\n${T.sign}`,
+    }).then(() => true).catch(e => { console.error("[KDS HELP] resolve email failed:", e.message); return false; });
+  }
+  return { ...h, emailed };
+};
 const helpEmailWrap = (body) => `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#0f172a">
   <div style="background:#0b7d71;padding:18px 22px;border-radius:12px 12px 0 0;color:#fff;font-size:20px;font-weight:700">Boufet Kitchen</div>
   <div style="border:1px solid #e2e8f0;border-top:0;padding:22px;border-radius:0 0 12px 12px;line-height:1.5">${body}</div></div>`;
@@ -3586,8 +3628,8 @@ app.post("/api/kds/help-request", kdsAuth, async (req, res) => {
         to: email,
         replyTo: SUPPORT_REPLY_TO,
         subject: T.subject(helpRef(id)),
-        html: helpEmailWrap(`<p>${T.hello(escapeHtml(name))}</p><p>${T.got(escapeHtml(topic))}</p><p><b>${T.meanwhile}</b></p><ul>${fixes}</ul><p>${T.reply(SUPPORT_REPLY_TO)}</p><p>${T.sign}</p>`),
-        text: `${T.hello(name)}\n\n${T.got(topic).replace(/<[^>]+>/g, "")}\n\n${T.meanwhile}\n${T.fixes.map(([k, v]) => `- ${k}: ${v}`).join("\n")}\n\n${T.reply(SUPPORT_REPLY_TO)}\n\n${T.sign}`,
+        html: helpEmailWrap(`<p>${T.hello(escapeHtml(name))}</p><p>${T.got(escapeHtml(topic))}</p><p><b>${T.meanwhile}</b></p><ul>${fixes}</ul>${helpFixButton(id, T)}<p>${T.reply(SUPPORT_REPLY_TO)}</p><p>${T.sign}</p>`),
+        text: `${T.hello(name)}\n\n${T.got(topic).replace(/<[^>]+>/g, "")}\n\n${T.meanwhile}\n${T.fixes.map(([k, v]) => `- ${k}: ${v}`).join("\n")}\n\n${T.fixedLink}: ${helpFixUrl(id)}\n\n${T.reply(SUPPORT_REPLY_TO)}\n\n${T.sign}`,
       }).then(() => true).catch(e => { console.error("[KDS HELP] restaurant email failed:", e.message); return false; });
     }
     res.json({ ok: true, ref: helpRef(id), emailed });
@@ -3598,34 +3640,85 @@ app.get("/api/admin/kds-help", auth, async (req, res) => {
   if (!["admin", "cgo"].includes(req.user.role)) return res.status(403).json({ error: "Admins only" });
   const r = await pool.query(
     `SELECT h.*, r.name AS restaurant_name FROM kds_help_requests h LEFT JOIN restaurants r ON r.id = h.restaurant_id
-     ORDER BY (h.status = 'open') DESC, h.created_at DESC LIMIT 50`
+     ORDER BY (h.status = 'open') DESC, (h.escalated_at IS NOT NULL) DESC, h.created_at DESC LIMIT 50`
   ).catch(() => ({ rows: [] }));
   res.json(r.rows);
 });
 
 app.post("/api/admin/kds-help/:id/resolve", auth, async (req, res) => {
   if (!["admin", "cgo"].includes(req.user.role)) return res.status(403).json({ error: "Admins only" });
-  const note = String(req.body?.note ?? "").trim().slice(0, 1000);
-  const r = await pool.query(
-    `UPDATE kds_help_requests SET status = 'resolved', resolved_at = NOW(), resolution = NULLIF($2, '')
-     WHERE id = $1 AND status <> 'resolved' RETURNING *`, [req.params.id, note]
-  ).catch(() => ({ rows: [] }));
-  const h = r.rows[0];
-  let emailed = false;
-  if (h?.contact_email) {
-    const T = KDS_HELP_TEXT[h.lang === "fr" ? "fr" : "en"];
-    const rn = await pool.query("SELECT name FROM restaurants WHERE id = $1", [h.restaurant_id]).catch(() => ({ rows: [] }));
-    const name = rn.rows[0]?.name || "there";
-    emailed = await sendEmail({
-      to: h.contact_email,
-      replyTo: SUPPORT_REPLY_TO,
-      subject: T.resolvedSubject(helpRef(h.id)),
-      html: helpEmailWrap(`<p>${T.hello(escapeHtml(name))}</p><p>${T.resolved(escapeHtml(h.topic))}</p>${note ? `<p><b>${T.note}</b><br>${escapeHtml(note)}</p>` : ""}<p>${T.reopen(SUPPORT_REPLY_TO)}</p><p>${T.sign}</p>`),
-      text: `${T.hello(name)}\n\n${T.resolved(h.topic).replace(/<[^>]+>/g, "")}\n${note ? `\n${T.note}\n${note}\n` : ""}\n${T.reopen(SUPPORT_REPLY_TO)}\n\n${T.sign}`,
-    }).then(() => true).catch(e => { console.error("[KDS HELP] resolve email failed:", e.message); return false; });
-  }
-  res.json({ ok: true, found: !!h, emailed });
+  const h = await resolveKdsHelp(req.params.id, String(req.body?.note ?? "").trim().slice(0, 1000), "staff");
+  res.json({ ok: true, found: !!h, emailed: !!h?.emailed });
 });
+
+// The kitchen screen asks "Is it working now?" after a help request; these power that banner.
+app.get("/api/kds/help-requests/open", kdsAuth, async (req, res) => {
+  const r = await pool.query(
+    `SELECT id, topic, created_at, escalated_at FROM kds_help_requests WHERE restaurant_id = $1 AND status = 'open' ORDER BY created_at DESC LIMIT 5`,
+    [req.kds.restaurant_id]
+  ).catch(() => ({ rows: [] }));
+  res.json(r.rows.map((h) => ({ ...h, ref: helpRef(h.id) })));
+});
+
+app.post("/api/kds/help-requests/:id/answer", kdsAuth, async (req, res) => {
+  const own = await pool.query("SELECT * FROM kds_help_requests WHERE id::text = $1 AND restaurant_id = $2", [String(req.params.id), req.kds.restaurant_id]).catch(() => ({ rows: [] }));
+  const h = own.rows[0];
+  if (!h) return res.status(404).json({ error: "Request not found" });
+  if (h.status !== "open") return res.json({ ok: true, status: h.status });
+  if (req.body?.fixed === true) {
+    const T = KDS_HELP_TEXT[h.lang === "fr" ? "fr" : "en"];
+    await resolveKdsHelp(h.id, T.byKitchen, "kitchen");
+    return res.json({ ok: true, status: "resolved" });
+  }
+  // Still broken: put it back at the top of the CGO list and alert ops again.
+  await pool.query("UPDATE kds_help_requests SET escalated_at = NOW() WHERE id = $1", [h.id]).catch(() => {});
+  const rn = await pool.query("SELECT name FROM restaurants WHERE id = $1", [h.restaurant_id]).catch(() => ({ rows: [] }));
+  const name = rn.rows[0]?.name || "A restaurant";
+  io.to("cgo").emit("kds_help", { id: h.id, restaurant_name: name, topic: h.topic, details: h.details, callback_phone: h.callback_phone, contact_email: h.contact_email, escalated: true, created_at: h.created_at });
+  sendEmail({
+    to: process.env.OPS_EMAIL || "friendlyconcierge@protonmail.com",
+    subject: `STILL BROKEN: ${name} (${h.topic}) #${helpRef(h.id)}`.slice(0, 150),
+    html: `<p><b>${escapeHtml(name)}</b> says their kitchen screen is still not working: <b>${escapeHtml(h.topic)}</b>.</p><p>Call them now: <b>${escapeHtml(h.callback_phone)}</b></p>`,
+  }).catch(e => console.error("[KDS HELP] escalation email failed:", e.message));
+  res.json({ ok: true, status: "escalated" });
+});
+
+// One-click link from the confirmation or check-in email.
+app.get("/api/kds/help/:id/fixed", async (req, res) => {
+  const id = String(req.params.id);
+  const good = /^[0-9a-f-]{36}$/i.test(id) && typeof req.query.t === "string" && req.query.t.length === 32
+    && crypto.timingSafeEqual(Buffer.from(req.query.t), Buffer.from(helpFixToken(id)));
+  const page = (msg) => res.type("html").send(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Boufet Kitchen</title>${helpEmailWrap(`<p style="font-size:18px">${msg}</p>`)}`);
+  if (!good) { res.status(400); return page("This link isn't valid. Write to " + SUPPORT_REPLY_TO + " and we'll help."); }
+  const cur = await pool.query("SELECT status, lang FROM kds_help_requests WHERE id = $1", [id]).catch(() => ({ rows: [] }));
+  const fr = cur.rows[0]?.lang === "fr";
+  if (!cur.rows[0]) return page(fr ? "Demande introuvable." : "We couldn't find that request.");
+  await resolveKdsHelp(id, fr ? "Réglé par la cuisine (lien courriel)" : "Fixed by the kitchen (email link)", "email_link");
+  page(fr ? "Merci! Votre demande est fermée. Si le problème revient, touchez Aide sur l'écran de cuisine." : "Thanks! Your request is closed. If it happens again, tap Help on the kitchen screen.");
+});
+
+// Two hours after a request with no answer, email the kitchen once to ask if it's working.
+const kdsHelpCheckin = async () => {
+  try {
+    const r = await pool.query(
+      `UPDATE kds_help_requests SET checkin_sent_at = NOW() WHERE status = 'open' AND contact_email IS NOT NULL AND checkin_sent_at IS NULL
+         AND created_at < NOW() - INTERVAL '2 hours' AND created_at > NOW() - INTERVAL '3 days' RETURNING *`
+    );
+    for (const h of r.rows) {
+      const T = KDS_HELP_TEXT[h.lang === "fr" ? "fr" : "en"];
+      const rn = await pool.query("SELECT name FROM restaurants WHERE id = $1", [h.restaurant_id]).catch(() => ({ rows: [] }));
+      const name = rn.rows[0]?.name || "there";
+      await sendEmail({
+        to: h.contact_email,
+        replyTo: SUPPORT_REPLY_TO,
+        subject: T.checkinSubject(helpRef(h.id)),
+        html: helpEmailWrap(`<p>${T.hello(escapeHtml(name))}</p><p>${T.checkin(escapeHtml(h.topic))}</p>${helpFixButton(h.id, T)}<p>${T.sign}</p>`),
+        text: `${T.hello(name)}\n\n${T.checkin(h.topic).replace(/<[^>]+>/g, "")}\n\n${T.fixedLink}: ${helpFixUrl(h.id)}\n\n${T.sign}`,
+      }).catch(e => console.error("[KDS HELP] check-in email failed:", e.message));
+    }
+  } catch (e) { if (!/column .* does not exist|relation .* does not exist/.test(e.message)) console.error("[KDS HELP CHECK-IN]", e.message); }
+};
+setInterval(kdsHelpCheckin, 5 * 60 * 1000).unref?.();
 
 // Menu with sold-out switches.
 app.get("/api/kds/menu", kdsAuth, async (req, res) => {

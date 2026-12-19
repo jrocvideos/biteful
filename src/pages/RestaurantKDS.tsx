@@ -53,6 +53,8 @@ const EN = {
   available: 'Available', soldOut: 'Sold out', loading: 'Loading…',
   helpTitle: 'Help', callUs: (p: string) => `Call Boufet: ${p}`, stuck: "Still stuck? We'll call you back.", whatsWrong: "What's wrong?",
   phone: 'Phone number to call back', requestCall: 'Request a call', sent: "Sent. We'll call you shortly.", close: 'Close',
+  askFixed: (ref: string) => `Help request #${ref}: is it working now?`, yesFixed: 'Yes, fixed', stillBroken: 'Still broken',
+  thanksFixed: 'Great. Request closed.', escalatedMsg: "We've flagged it as urgent. Expect a call soon.",
   helpEmail: 'Email for updates (optional)', sentRef: (ref: string, mailed: boolean) => `Sent (#${ref}). We'll call you back.${mailed ? ' A confirmation with quick fixes is in your email.' : ''}`,
   nothingToRecall: 'Nothing to recall',
   savedOffline: (n: number) => `${n} tap${n === 1 ? '' : 's'} saved on this tablet. ${n === 1 ? 'It' : 'They'} will sync when the internet is back.`,
@@ -88,6 +90,8 @@ const FR: typeof EN = {
   available: 'Disponible', soldOut: 'Épuisé', loading: 'Chargement…',
   helpTitle: 'Aide', callUs: (p: string) => `Appelez Boufet : ${p}`, stuck: 'Toujours bloqué? On vous rappelle.', whatsWrong: 'Quel est le problème?',
   phone: 'Numéro où vous rappeler', requestCall: 'Demander un appel', sent: 'Envoyé. On vous rappelle sous peu.', close: 'Fermer',
+  askFixed: (ref: string) => `Demande d'aide n° ${ref} : ça fonctionne maintenant?`, yesFixed: 'Oui, réglé', stillBroken: 'Toujours en panne',
+  thanksFixed: 'Parfait. Demande fermée.', escalatedMsg: 'Marquée urgente. On vous appelle sous peu.',
   helpEmail: 'Courriel pour le suivi (facultatif)', sentRef: (ref: string, mailed: boolean) => `Envoyé (n° ${ref}). On vous rappelle.${mailed ? ' Une confirmation avec des solutions rapides est dans vos courriels.' : ''}`,
   nothingToRecall: 'Rien à rappeler',
   savedOffline: (n: number) => `${n} action${n === 1 ? '' : 's'} sauvegardée${n === 1 ? '' : 's'} sur cette tablette. Synchronisation au retour d'Internet.`,
@@ -487,6 +491,7 @@ export const RestaurantKDS = () => {
   const [loadErr, setLoadErr] = useState('');
   const [cachedAt, setCachedAt] = useState<number | null>(null);
   const [toast, setToast] = useState('');
+  const [openHelp, setOpenHelp] = useState<{ id: string; ref: string; escalated_at: string | null }[]>([]);
   const [now, setNow] = useState(Date.now());
   const known = useRef<Set<string>>(new Set());
   const reported = useRef<Set<string>>(new Set());
@@ -613,6 +618,21 @@ export const RestaurantKDS = () => {
     await act(`/api/kitchen/tickets/${last.id}/recall`);
   };
 
+  const loadHelp = useCallback(() => {
+    if (!session) return;
+    fetch(`${API_URL}/api/kds/help-requests/open`, { headers: { Authorization: `Bearer ${session.token}` } })
+      .then((r) => (r.ok ? r.json() : null)).then((d) => { if (Array.isArray(d)) setOpenHelp(d); }).catch(() => {});
+  }, [session]);
+  useEffect(() => { loadHelp(); const iv = setInterval(loadHelp, 60000); return () => clearInterval(iv); }, [loadHelp]);
+  useEffect(() => { if (sheet === '') loadHelp(); }, [sheet, loadHelp]);
+  const answerHelp = async (id: string, fixed: boolean) => {
+    if (!session) return;
+    const r = await fetch(`${API_URL}/api/kds/help-requests/${id}/answer`, { method: 'POST', headers: { Authorization: `Bearer ${session.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ fixed }) }).catch(() => null);
+    if (!r?.ok) { setToast(t.noConnTry); setTimeout(() => setToast(''), 2500); return; }
+    setToast(fixed ? t.thanksFixed : t.escalatedMsg); setTimeout(() => setToast(''), 3500);
+    loadHelp();
+  };
+
   const shown = useMemo(() => orders.filter((o) => filter === 'all' || o.source === filter), [orders, filter]);
   const cols = useMemo(() => ({
     fresh: shown.filter((o) => NEW.includes(o.status)),
@@ -656,6 +676,15 @@ export const RestaurantKDS = () => {
       </header>
       {loadErr && <div className="bg-red-600 text-white px-4 py-3 font-bold">{cachedAt || pending.length ? t.offline(clock(cachedAt || Date.now())) : `${t.cantRefresh}: ${loadErr}`}</div>}
       {pending.length > 0 && <div className="bg-amber-400 text-slate-950 px-4 py-2 font-bold">💾 {t.savedOffline(pending.length)}</div>}
+      {openHelp.map((h) => (
+        <div key={h.id} className="bg-sky-600 text-white px-4 py-2 font-bold flex flex-wrap items-center gap-2 justify-between">
+          <span>🛟 {h.escalated_at ? t.escalatedMsg : t.askFixed(h.ref)}</span>
+          <span className="flex gap-2">
+            <button onClick={() => answerHelp(h.id, true)} className="min-h-11 rounded-lg px-4 bg-white text-sky-800">{t.yesFixed}</button>
+            {!h.escalated_at && <button onClick={() => answerHelp(h.id, false)} className="min-h-11 rounded-lg px-4 bg-black/25">{t.stillBroken}</button>}
+          </span>
+        </div>
+      ))}
       {present.length > 1 && (
         <nav className="flex flex-wrap gap-2 px-4 pt-3">
           {['all', ...present].map((s) => (
