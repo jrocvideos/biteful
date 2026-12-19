@@ -86,6 +86,29 @@ export async function resolvePostalLocation(postalCode: string, signal?: AbortSi
   const cached = locationCache.get(cacheKey);
   if (cached) return cached;
 
+  // No Google Maps key: use Boufet's own free lookup (postal-code area centre, accurate to a neighbourhood).
+  if (!GOOGLE_MAPS_API_KEY) {
+    const res = await fetch(`${API_URL}/api/geo/postal?code=${encodeURIComponent(parsed.postalCode)}`, { signal }).catch((e) => {
+      if (e?.name === 'AbortError') throw e;
+      throw new ApiRequestError('We could not reach location search. Check your connection and try again.', 0, 'LOCATION_LOOKUP_FAILED');
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiRequestError(data.error || 'Location search is temporarily unavailable. Please try again.', res.status, data.code || 'LOCATION_LOOKUP_FAILED');
+    const found: CustomerLocation = {
+      postalCode: parsed.postalCode,
+      country: parsed.country,
+      latitude: Number(data.latitude),
+      longitude: Number(data.longitude),
+      displayName: data.displayName || parsed.postalCode,
+      locationType: 'APPROXIMATE',
+      locality: data.locality || '',
+      region: data.region || '',
+    };
+    if (!Number.isFinite(found.latitude) || !Number.isFinite(found.longitude)) throw new ApiRequestError('We could not find that postal code or ZIP code.', 404, 'LOCATION_NOT_FOUND');
+    locationCache.set(cacheKey, found);
+    return found;
+  }
+
   await loadGoogleMaps();
   const browser = window as any;
   const geocoder = new browser.google.maps.Geocoder();

@@ -284,6 +284,11 @@ ok("Help: 'Yes, fixed' on the kitchen screen closes it automatically", fixed.b?.
 ok("Help: a kitchen can't answer another kitchen's request", (await call("POST", `/api/kds/help-requests/00000000-0000-4000-8000-000000000000/answer`, { fixed: true }, kt)).s === 404);
 const badLink = await fetch(`${BASE}/api/kds/help/${mine2?.id}/fixed?t=${"0".repeat(32)}`);
 ok("Help: a forged 'it's working' email link is refused", badLink.status === 400);
+const geoCA = await call("GET", "/api/geo/postal?code=V7S%201B7");
+ok("Location: a Vancouver-area postal code finds a place with coordinates", geoCA.s === 200 && geoCA.b?.country === "CA" && Math.abs(geoCA.b.latitude - 49.3) < 0.5 && Math.abs(geoCA.b.longitude + 123.1) < 0.6, `${geoCA.s} ${JSON.stringify(geoCA.b).slice(0, 160)}`);
+const geoUS = await call("GET", "/api/geo/postal?code=90210");
+ok("Location: a U.S. ZIP code finds a place", geoUS.s === 200 && geoUS.b?.country === "US" && Number.isFinite(geoUS.b?.latitude), `${geoUS.s} ${geoUS.b?.locality || geoUS.b?.error || ""}`);
+ok("Location: nonsense is refused", (await call("GET", "/api/geo/postal?code=hello")).s === 400);
 const denied = await call("GET", "/api/biz/prospects", null, cust.token);
 ok("Customers can't open the Business Hub", denied.s === 403);
 const fp = await call("POST", "/api/auth/forgot-password", { email: drivers[0].email });
