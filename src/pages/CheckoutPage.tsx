@@ -21,6 +21,8 @@ type Quote = {
   promo_applied: string | null; promo_error: string | null;
 };
 
+const API_BASE: string = (import.meta as any).env.VITE_API_URL || 'https://api.boufet.com';
+
 export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClearCart }: CheckoutPageProps) => {
   const navigate = useNavigate();
   const { token, user } = useAuth();
@@ -55,6 +57,13 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
   // One restaurant per order. Old carts may still hold several, so say so instead of failing at the end.
   const cartRestaurants = Array.from(new Map(items.map(i => [i.restaurantId, i.restaurantName])).entries());
 
+  // Real ordering opens per province only after the driver-pay rule there is professionally approved.
+  const [ordering, setOrdering] = useState<{ open: boolean; province: string } | null>(null);
+  useEffect(() => {
+    fetch(`${API_BASE}/api/ordering-status?province=BC`).then(r => (r.ok ? r.json() : null)).then(d => { if (d && typeof d.open === 'boolean') setOrdering(d); }).catch(() => {});
+  }, []);
+  const orderingClosed = ordering?.open === false;
+
   // All prices come from the server (per province). This page only shows them.
   useEffect(() => {
     if (!quoteRestaurantId || subtotal <= 0) { setQuote(null); return; }
@@ -64,7 +73,7 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
         restaurant_id: quoteRestaurantId, subtotal: String(subtotal), delivery_time: deliveryTime,
         tip: String(tipAmount), promo: appliedPromo,
       });
-      fetch(`https://api.boufet.com/api/pricing/quote?${qs}`, { signal: ctrl.signal })
+      fetch(`${API_BASE}/api/pricing/quote?${qs}`, { signal: ctrl.signal })
         .then(async r => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`); return d; })
         .then((d: Quote) => { setQuote(d); setQuoteError(null); })
         .catch(e => { if (e.name !== 'AbortError') { setQuote(null); setQuoteError(e.message || "Couldn't load prices"); } });
@@ -81,7 +90,6 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
     return acc;
   }, {} as Record<string, CartItem[]>);
 
-  const API_BASE = 'https://api.boufet.com';
 
   const handlePlaceOrder = async () => {
     setLoading(true);
@@ -120,6 +128,11 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
       let data: any = null;
       try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
 
+      if (!res.ok && ['JURISDICTION_REVIEW_REQUIRED', 'EXTERNAL_SIDE_EFFECTS_DISABLED'].includes(data?.code)) {
+        setOrdering({ open: false, province: 'BC' });
+        setOrderError("Ordering isn't open yet. Your cart is saved, and you have not been charged.");
+        return;
+      }
       if (!res.ok) {
         const reason = data?.error || data?.message || raw.slice(0, 200) || `HTTP ${res.status}`;
         console.error('[checkout] order rejected', res.status, reason);
@@ -232,6 +245,12 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
                     </div>
                   </div>
                 ))}
+                {orderingClosed && (
+                  <div className="rounded-xl border border-primary/30 bg-primary/5 p-4">
+                    <p className="font-semibold">Ordering opens soon in {ordering?.province || 'BC'}.</p>
+                    <p className="text-sm text-muted-foreground mt-1">We're finishing the approval of fair pay for our drivers before taking real orders. Browse menus and keep your cart: it will be here when we open.</p>
+                  </div>
+                )}
                 {cartRestaurants.length > 1 && (
                   <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900">
                     <p className="font-semibold mb-2">One restaurant per order. Your cart has items from {cartRestaurants.length} restaurants.</p>
@@ -244,7 +263,7 @@ export const CheckoutPage = ({ items, total, onUpdateQuantity, onRemove, onClear
                   </div>
                 )}
                 <button
-                  disabled={cartRestaurants.length > 1 || subtotal <= 0}
+                  disabled={cartRestaurants.length > 1 || subtotal <= 0 || orderingClosed}
                   onClick={() => { if (hasSmoke2Snack && !ageVerified) { setShowAgeGate(true); } else { setStep('delivery'); } }}
                   className="w-full py-4 bg-primary text-primary-foreground rounded-xl font-bold text-lg hover:bg-primary/90 transition-colors disabled:opacity-50"
                 >Proceed to Delivery →</button>

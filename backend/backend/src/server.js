@@ -3720,6 +3720,17 @@ const kdsHelpCheckin = async () => {
 };
 setInterval(kdsHelpCheckin, 5 * 60 * 1000).unref?.();
 
+// Is real ordering open in this province? Closed until a qualified reviewer approves the driver-pay rule there
+// (and live effects are switched on). The website shows "Ordering opens soon" instead of failing at the last step.
+app.get("/api/ordering-status", async (req, res) => {
+  const province = String(req.query.province || "BC").toUpperCase().slice(0, 3);
+  const country = String(req.query.country || "CA").toUpperCase().slice(0, 2);
+  let approved = false;
+  try { approved = !!(await getApprovedPayRule(pool, { country, region: province, at: new Date() })); } catch { approved = false; }
+  const open = approved && !!runtime.externalSideEffects;
+  res.json({ open, province, approved_pay_rule: approved, reason: open ? null : (approved ? "LIVE_EFFECTS_OFF" : "JURISDICTION_REVIEW_REQUIRED") });
+});
+
 // Postal code / ZIP lookup with no API key (Zippopotam.us, free). Used by the website when no Google Maps
 // key is configured. Canadian codes are looked up by their first 3 characters (the area), which is
 // precise enough to list nearby restaurants. Results are cached in memory.
