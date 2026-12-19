@@ -54,12 +54,27 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "sk_test_placeholder"
 
 // ==================== EMAIL ====================
 // Railway's Hobby plan blocks outbound SMTP (ports 25/465/587), so email goes out over HTTPS:
-// RESEND_API_KEY (preferred) or SENDGRID_API_KEY. The sender is FROM_EMAIL and must be verified
+// BREVO_API_KEY (preferred), RESEND_API_KEY or SENDGRID_API_KEY. The sender is FROM_EMAIL and must be verified
 // with that provider. Throws on failure so callers can log the reason.
 const sendEmail = async ({ to, subject, html, text }) => {
   assertExternalSideEffectAllowed(runtime);
   const fromAddr = process.env.FROM_EMAIL || process.env.NOTIFY_EMAIL_1 || "friendlyconcierge@protonmail.com";
   const recipients = String(to).split(",").map((t) => t.trim()).filter(Boolean);
+  if (process.env.BREVO_API_KEY) {
+    const r = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": process.env.BREVO_API_KEY, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        sender: { name: "Boufet", email: fromAddr },
+        to: recipients.map((email) => ({ email })),
+        subject,
+        ...(html ? { htmlContent: html } : {}),
+        ...(text ? { textContent: text } : {}),
+      }),
+    });
+    if (!r.ok) throw new Error(`Brevo ${r.status}: ${(await r.text()).slice(0, 300)}`);
+    return;
+  }
   if (process.env.RESEND_API_KEY) {
     const r = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -86,7 +101,7 @@ const sendEmail = async ({ to, subject, html, text }) => {
     if (!r.ok) throw new Error(`SendGrid ${r.status}: ${(await r.text()).slice(0, 300)}`);
     return;
   }
-  throw new Error("No email service configured: set RESEND_API_KEY (or SENDGRID_API_KEY) and FROM_EMAIL on Railway");
+  throw new Error("No email service configured: set BREVO_API_KEY (or RESEND_API_KEY / SENDGRID_API_KEY) and FROM_EMAIL on Railway");
 };
 
 // ==================== SECURITY SETTINGS ====================
