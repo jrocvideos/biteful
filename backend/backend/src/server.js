@@ -2652,6 +2652,68 @@ async function evaluateDriverTier(driverId) {
   const next = TIERS[TIERS.indexOf(tier) + 1];
   return { tier, deliveries_90d: n, next_tier: next || null, deliveries_for_next: next ? Math.max(0, th[next] - n) : 0, founding: !!st.founding_number };
 }
+// ==================== DRIVER ACCOUNT (profile, vehicle, real stats) ====================
+async function ensureDriverProfileTables() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS driver_vehicles (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    vehicle_type VARCHAR(20) NOT NULL DEFAULT 'car',
+    make_model VARCHAR(80),
+    colour VARCHAR(40),
+    plate VARCHAR(20),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`);
+}
+const VEHICLE_TYPES = ["car", "ebike", "bike", "scooter", "motorcycle", "walk"];
+
+app.get("/api/drivers/me/profile", auth, async (req, res) => {
+  try {
+    const u = (await pool.query("SELECT id, email, first_name, last_name, phone, created_at FROM users WHERE id = $1", [req.user.id])).rows[0];
+    if (!u) return res.status(404).json({ error: "Account not found" });
+    const v = (await pool.query("SELECT vehicle_type, make_model, colour, plate, updated_at FROM driver_vehicles WHERE user_id = $1", [req.user.id]).catch(() => ({ rows: [] }))).rows[0] || null;
+    const st = (await pool.query(`SELECT
+        COUNT(*) FILTER (WHERE status = 'delivered')::int AS delivered_total,
+        COUNT(*) FILTER (WHERE status = 'delivered' AND delivered_at >= NOW() - INTERVAL '30 days')::int AS delivered_30d,
+        COUNT(*) FILTER (WHERE status = 'cancelled' AND COALESCE(cancelled_at, created_at) >= NOW() - INTERVAL '30 days')::int AS cancelled_30d,
+        MIN(delivered_at) AS first_delivery_at
+      FROM orders WHERE driver_id = $1`, [req.user.id])).rows[0];
+    const done30 = st.delivered_30d + st.cancelled_30d;
+    res.json({
+      id: u.id, email: u.email, first_name: u.first_name || "", last_name: u.last_name || "", phone: u.phone || "", member_since: u.created_at,
+      vehicle: v,
+      stats: { ...st, completion_rate_30d: done30 ? Math.round((st.delivered_30d / done30) * 100) : null, customer_rating: null },
+    });
+  } catch (e) { res.status(500).json({ error: "Could not load your account" }); }
+});
+
+app.put("/api/drivers/me/profile", auth, async (req, res) => {
+  const clean = (v, max) => String(v ?? "").trim().slice(0, max);
+  const first = clean(req.body?.first_name, 100), last = clean(req.body?.last_name, 100), phone = clean(req.body?.phone, 20);
+  if (!first) return res.status(400).json({ error: "Add your first name" });
+  if (phone && phone.replace(/\D/g, "").length < 10) return res.status(400).json({ error: "Check your phone number (10 digits)" });
+  try {
+    const r = await pool.query("UPDATE users SET first_name = $2, last_name = $3, phone = NULLIF($4, '') WHERE id = $1 RETURNING first_name, last_name, phone", [req.user.id, first, last, phone]);
+    res.json({ ok: true, ...r.rows[0] });
+  } catch (e) { res.status(500).json({ error: "Could not save. Try again." }); }
+});
+
+app.put("/api/drivers/me/vehicle", auth, async (req, res) => {
+  const clean = (v, max) => String(v ?? "").trim().slice(0, max);
+  const type = clean(req.body?.vehicle_type, 20).toLowerCase();
+  if (!VEHICLE_TYPES.includes(type)) return res.status(400).json({ error: "Pick a vehicle type" });
+  const needsPlate = ["car", "motorcycle"].includes(type);
+  const plate = clean(req.body?.plate, 20).toUpperCase();
+  if (needsPlate && !plate) return res.status(400).json({ error: "Add your licence plate" });
+  try {
+    const r = await pool.query(`INSERT INTO driver_vehicles (user_id, vehicle_type, make_model, colour, plate, updated_at)
+      VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NOW())
+      ON CONFLICT (user_id) DO UPDATE SET vehicle_type = EXCLUDED.vehicle_type, make_model = EXCLUDED.make_model,
+        colour = EXCLUDED.colour, plate = EXCLUDED.plate, updated_at = NOW()
+      RETURNING vehicle_type, make_model, colour, plate, updated_at`,
+      [req.user.id, type, clean(req.body?.make_model, 80), clean(req.body?.colour, 40), needsPlate ? plate : ""]);
+    res.json({ ok: true, vehicle: r.rows[0] });
+  } catch (e) { res.status(500).json({ error: "Could not save. Try again." }); }
+});
+
 app.get("/api/drivers/me/tier", auth, async (req, res) => {
   try { res.json(await evaluateDriverTier(req.user.id)); } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -4366,6 +4428,7 @@ runStartupSafely({
     await ensureRestaurantApplicationsTable();
     await ensureKdsPinsTable();
     await ensureKdsHelpTable();
+    await ensureDriverProfileTables();
     await ensureShopDeliverTables(pool);
   },
   backfill: fixDriverTipShare,

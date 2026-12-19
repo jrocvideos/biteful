@@ -48,7 +48,9 @@ export const LoginPage = () => {
     setError('');
     try {
       await login(email, password);
-      navigate('/');
+      // Only same-site paths (e.g. /driver), never another website.
+      const next = new URLSearchParams(window.location.search).get('next') || '';
+      navigate(/^\/(?!\/)[\w\-/]*$/.test(next) ? next : '/');
     } catch (err: any) {
       setError(err.message);
     } finally {

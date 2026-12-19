@@ -57,6 +57,18 @@ for (let i = 1; i <= 4; i++) {
   const me = (await call("GET", "/api/drivers/me/founding", null, acct?.token)).b;
   drivers.push({ email, token: acct?.token, apply: ap, me });
 }
+const dt = drivers[0].token;
+const prof0 = await call("GET", "/api/drivers/me/profile", null, dt);
+ok("Driver account: profile loads with real (zero) stats", prof0.s === 200 && prof0.b?.stats?.delivered_total === 0 && prof0.b?.stats?.customer_rating === null && prof0.b?.vehicle === null, `${prof0.s}`);
+const pp = await call("PUT", "/api/drivers/me/profile", { first_name: "Pat", last_name: "Driver", phone: "604-555-0199" }, dt);
+const badPhone = await call("PUT", "/api/drivers/me/profile", { first_name: "Pat", phone: "12" }, dt);
+ok("Driver account: profile saves, bad phone refused", pp.s === 200 && pp.b?.first_name === "Pat" && badPhone.s === 400, `${pp.s} ${badPhone.s}`);
+const noPlate = await call("PUT", "/api/drivers/me/vehicle", { vehicle_type: "car", make_model: "Toyota Corolla" }, dt);
+const car = await call("PUT", "/api/drivers/me/vehicle", { vehicle_type: "car", make_model: "Toyota Corolla", colour: "Blue", plate: "ab123c" }, dt);
+const bike = await call("PUT", "/api/drivers/me/vehicle", { vehicle_type: "ebike", plate: "SHOULD-DROP" }, dt);
+const prof1 = (await call("GET", "/api/drivers/me/profile", null, dt)).b;
+ok("Driver account: vehicle needs a plate for cars, saves, and drops the plate for e-bikes", noPlate.s === 400 && car.b?.vehicle?.plate === "AB123C" && bike.s === 200 && prof1?.vehicle?.vehicle_type === "ebike" && prof1?.vehicle?.plate === null && prof1?.first_name === "Pat", `${noPlate.s} ${car.b?.vehicle?.plate} ${prof1?.vehicle?.plate}`);
+ok("Driver account: needs sign-in", (await call("GET", "/api/drivers/me/profile")).s === 401);
 const spotsLeft = spots0?.left ?? 0;
 if (spotsLeft >= 4) ok("Driver applications saved and given founding numbers in order", drivers.every((d) => d.apply.s === 200) && drivers.map((d) => d.me?.founding_number).every((n, i, a) => n && (i === 0 || n === a[i - 1] + 1)), drivers.map((d) => d.me?.founding_number).join(","));
 else ok(`Founding spots running out (${spotsLeft} left): later drivers get no founding number`, drivers.every((d) => d.apply.s === 200) && drivers.slice(spotsLeft).every((d) => !d.me?.founding_number), drivers.map((d) => d.me?.founding_number ?? "-").join(","));

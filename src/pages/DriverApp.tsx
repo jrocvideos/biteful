@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { io } from 'socket.io-client';
 import {
@@ -13,6 +14,10 @@ import { ShiftTimer } from '../components/ShiftTimer';
 import PickupTimer from '../components/PickupTimer';
 import EarningsDetail from '../components/EarningsDetail';
 import { useAuth } from '../lib/auth';
+import { DriverAccount, type DriverProfile, type DriverPrefs } from '../components/driver/DriverAccount';
+import { DriverAccountStatus } from '../components/DriverAccountStatus';
+
+const API: string = (import.meta as any).env.VITE_API_URL || 'https://api.boufet.com';
 const sf = (n:any) => { const v=Number(n); return isNaN(v)?"0.00":v.toFixed(2); };
 
 interface DeliveryJob {
@@ -23,26 +28,7 @@ interface DeliveryJob {
   timeLeft: string; orderTime: string; instructions?: string; phone?: string;
 }
 
-const weeklyEarnings = [
-  { day: "Mon", earnings: 68 }, { day: "Tue", earnings: 92 },
-  { day: "Wed", earnings: 45 }, { day: "Thu", earnings: 110 },
-  { day: "Fri", earnings: 135 }, { day: "Sat", earnings: 156 }, { day: "Sun", earnings: 87 },
-];
-
-const todayBreakdown = [
-  { hour: "8am", earnings: 12 }, { hour: "10am", earnings: 28 },
-  { hour: "12pm", earnings: 45 }, { hour: "2pm", earnings: 32 },
-  { hour: "4pm", earnings: 18 }, { hour: "6pm", earnings: 56 },
-];
-
 const initialJobs: DeliveryJob[] = [];
-
-const completedJobs: DeliveryJob[] = [
-  { id: "JOB-2045", restaurant: "Green Bowl", restaurantAddress: "200 Park Ave",
-    customer: "Jessica L.", customerAddress: "350 5th Ave", distance: "0.6 mi",
-    earnings: 7.00, tip: 5.00, items: ["Buddha Bowl"], status: "delivered",
-    timeLeft: "0 min", orderTime: "11:15 AM" },
-];
 
 const ZoneMap = ({ isOnline, darkMode }: { isOnline: boolean; darkMode: boolean }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -88,12 +74,36 @@ const driverHeaders = () => ({
   Authorization: `Bearer ${localStorage.getItem("boufet_token") || ""}`,
 });
 
+// Short two-tone chime for a new offer (no audio file needed).
+const chime = () => {
+  try {
+    const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+    const ctx = new Ctx();
+    [880, 1320].forEach((f, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = f; o.connect(g); g.connect(ctx.destination);
+      const t = ctx.currentTime + i * 0.18;
+      g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      o.start(t); o.stop(t + 0.17);
+    });
+  } catch { /* sound not available */ }
+};
+
 export const DriverApp = () => {
-  const { user } = useAuth();
+  const { user, logout, loading: authLoading } = useAuth();
+  const navigate = useNavigate();
+  const token = (typeof window !== "undefined" && localStorage.getItem("boufet_token")) || "";
+  // Drivers must be signed in; send them to the login page and back here afterwards.
+  useEffect(() => {
+    if (!authLoading && !user) navigate("/login?next=/driver", { replace: true });
+  }, [authLoading, user, navigate]);
+  const rawAccountStatus = (user as any)?.account_status?.trim().toLowerCase();
+  const deactivated = (user as any)?.is_active === false || (rawAccountStatus !== undefined && rawAccountStatus !== "active" && rawAccountStatus !== "activated");
   const driverId = user?.id || localStorage.getItem("driver_id") || "drv_anon";
-  const [darkMode, setDarkMode] = useState(true);
+  const [darkMode, setDarkModeState] = useState(() => { try { return localStorage.getItem("boufet_driver_dark") !== "0"; } catch { return true; } });
+  const setDarkMode = (v: boolean) => { setDarkModeState(v); try { localStorage.setItem("boufet_driver_dark", v ? "1" : "0"); } catch { /* storage off */ } };
   const [isOnline, setIsOnline] = useState(false);
-  const [activeScreen, setActiveScreen] = useState<"home"|"schedule"|"account"|"earnings"|"ratings"|"preferences">("home");
+  const [activeScreen, setActiveScreen] = useState<"home"|"schedule"|"account"|"earnings"|"ratings">("home");
   const [menuOpen, setMenuOpen] = useState(false);
   const [jobs, setJobs] = useState<DeliveryJob[]>(initialJobs);
   const [activeJob, setActiveJob] = useState<DeliveryJob | null>(null);
@@ -101,7 +111,7 @@ export const DriverApp = () => {
   // Resume active job from backend on mount/refresh
   useEffect(() => {
     if (!driverId || driverId === "drv_anon") return;
-    fetch(`https://api.boufet.com/api/orders?status=driver_assigned,picked_up,out_for_delivery&driver_id=${driverId}&limit=1`)
+    fetch(`${API}/api/orders?status=driver_assigned,picked_up,out_for_delivery&driver_id=${driverId}&limit=1`)
       .then(r => r.json())
       .then(data => {
         if (Array.isArray(data) && data.length > 0) {
@@ -118,7 +128,7 @@ export const DriverApp = () => {
             restaurantAddress: o.restaurant_address || "",
             customer: o.customer_name || "Customer",
             customerAddress: o.customer_address || "",
-            distance: "2.3 km",
+            distance: "",
             earnings: parseFloat(o.driver_total) || 0,
             accepted_at: o.accepted_at,
             tip: parseFloat(o.tip) || 0,
@@ -135,13 +145,46 @@ export const DriverApp = () => {
   const waitIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const [showPhotoModal, setShowPhotoModal] = useState(false);
   const [showEarningsDetail, setShowEarningsDetail] = useState<string | null>(null);
-  const [earnings, setEarnings] = useState({ today: 87.50, week: 693, trips: 45, rating: 4.92 });
-  const [preferences, setPreferences] = useState({ vapeDelivery: false, cashOnDelivery: false });
+  // Real numbers only: everything below comes from the server (zero until the first delivery).
+  const [earnings, setEarnings] = useState({ today: 0, week: 0, trips: 0, lifetime: 0 });
+  const [weekBreakdown, setWeekBreakdown] = useState({ base: 0, tips: 0, extras: 0, total: 0 });
+  const [weeklyEarnings, setWeeklyEarnings] = useState<{ day: string; earnings: number }[]>([]);
+  const [profile, setProfile] = useState<DriverProfile | null>(null);
+  const [tier, setTier] = useState<{ tier: string; deliveries_90d: number; next_tier: string | null; deliveries_for_next: number } | null>(null);
+  const [preferences, setPreferencesState] = useState<DriverPrefs>(() => {
+    try { return { vapeDelivery: false, cashOnDelivery: false, sound: true, ...JSON.parse(localStorage.getItem("boufet_driver_prefs") || "{}") }; } catch { return { vapeDelivery: false, cashOnDelivery: false, sound: true }; }
+  });
+  const setPreferences = (p: DriverPrefs) => { setPreferencesState(p); try { localStorage.setItem("boufet_driver_prefs", JSON.stringify(p)); } catch { /* storage off */ } };
+
+  const soundRef = useRef(preferences.sound);
+  useEffect(() => { soundRef.current = preferences.sound; }, [preferences.sound]);
+
+  const loadAccount = useCallback(() => {
+    if (!token) return;
+    const h = { Authorization: `Bearer ${token}` };
+    fetch(`${API}/api/drivers/earnings`, { headers: h }).then(r => (r.ok ? r.json() : null)).then(d => {
+      if (!d) return;
+      setEarnings({ today: Number(d.today?.earnings || 0), week: Number(d.week?.earnings || 0), trips: Number(d.today?.trips || 0), lifetime: Number(d.lifetime?.earnings || 0) });
+      const w = d.week || {};
+      setWeekBreakdown({ base: Number(w.base || 0), tips: Number(w.tips || 0), extras: Number(w.distance || 0) + Number(w.legal_top_up || 0) + Number(w.policy_top_up || 0), total: Number(w.earnings || 0) });
+      const byDay = new Map((d.daily || []).map((x: any) => [x.day, Number(x.earnings || 0)]));
+      const days: { day: string; earnings: number }[] = [];
+      for (let i = 6; i >= 0; i--) {
+        const dt = new Date(Date.now() - i * 86400000);
+        const key = dt.toLocaleDateString("en-CA", { timeZone: "America/Vancouver" });
+        days.push({ day: dt.toLocaleDateString("en-CA", { weekday: "short", timeZone: "America/Vancouver" }), earnings: (byDay.get(key) as number) || 0 });
+      }
+      setWeeklyEarnings(days);
+    }).catch(() => {});
+    fetch(`${API}/api/drivers/me/profile`, { headers: h }).then(r => (r.ok ? r.json() : null)).then(d => { if (d) setProfile(d); }).catch(() => {});
+    fetch(`${API}/api/drivers/me/tier`, { headers: h }).then(r => (r.ok ? r.json() : null)).then(d => { if (d?.tier) setTier(d); }).catch(() => {});
+  }, [token]);
+  useEffect(() => { loadAccount(); }, [loadAccount]);
 
   // SINGLE socket — GPS + job listener merged
   useEffect(() => {
     if (!isOnline) return;
-    const socket = io("https://api.boufet.com", { transports: ["polling", "websocket"] });
+    const socket = io(API, { transports: ["polling", "websocket"] });
     console.log("Driver going online, connecting socket...");
 
     socket.on("connect", () => {
@@ -151,7 +194,7 @@ export const DriverApp = () => {
         vehicle_type: "car"
       });
       // Fetch existing ready orders
-      fetch("https://api.boufet.com/api/orders?status=ready,driver_assigned&limit=20")
+      fetch(`${API}/api/orders?status=ready,driver_assigned&limit=20`)
         .then(r => r.json())
         .then((orders: any[]) => {
           if (!Array.isArray(orders)) return;
@@ -162,8 +205,8 @@ export const DriverApp = () => {
             restaurantAddress: o.restaurant_address || "Vancouver, BC",
             customer: o.customer_name || "Customer",
             customerAddress: o.customer_address || "",
-            distance: "2.3 km",
-            earnings: Number(o.driver_total || 8.50),
+            distance: "",
+            earnings: Number(o.driver_total || 0),
             tip: Number(o.tip || 0),
             items: ["Order ready for pickup"],
             status: "available" as const,
@@ -200,8 +243,8 @@ export const DriverApp = () => {
         restaurantAddress: data.restaurant_address || "Vancouver, BC",
         customer: data.customer_name || "Customer",
         customerAddress: data.customer_address || "",
-        distance: data.distance || "2.3 km",
-        earnings: parseFloat(data.driver_pay || data.earnings || 8.50),
+        distance: data.distance || "",
+        earnings: parseFloat(data.driver_pay || data.earnings || 0),
         tip: parseFloat(data.tip || 0),
         items: data.items || ["Order ready"],
         status: "available" as const,
@@ -209,6 +252,7 @@ export const DriverApp = () => {
         orderTime: new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}),
       };
       setJobs(prev => [...prev.filter(j => j.id !== job.id), job]);
+      if (soundRef.current) chime();
     });
     socket.on("job_reassigned", (data: any) => {
       const job: DeliveryJob = {
@@ -218,8 +262,8 @@ export const DriverApp = () => {
         restaurantAddress: data.restaurant_address || "Vancouver, BC",
         customer: data.customer_name || "Customer",
         customerAddress: data.customer_address || "",
-        distance: "2.3 km",
-        earnings: parseFloat(data.driver_pay || 8.50),
+        distance: "",
+        earnings: parseFloat(data.driver_pay || 0),
         tip: parseFloat(data.tip || 0),
         items: ["Order ready"],
         status: "available" as const,
@@ -242,7 +286,7 @@ export const DriverApp = () => {
     const job = jobs.find(j => j.id === id);
     if (!job) return;
     try {
-      const res = await fetch(`https://api.boufet.com/api/orders/${id}/driver-accept`, {
+      const res = await fetch(`${API}/api/orders/${id}/driver-accept`, {
         method: "POST",
         headers: driverHeaders(),
         body: JSON.stringify({
@@ -267,7 +311,7 @@ export const DriverApp = () => {
   };
   const declineJob = async (id: string) => {
     try {
-      await fetch(`https://api.boufet.com/api/orders/${id}/driver-decline`, {
+      await fetch(`${API}/api/orders/${id}/driver-decline`, {
         method: "POST",
         headers: driverHeaders(),
         body: JSON.stringify({
@@ -284,7 +328,7 @@ export const DriverApp = () => {
     setActiveJob(updated); setJobs(jobs.map(j => j.id === activeJob.id ? updated : j));
 
     if (status === "arrived-restaurant") {
-      await fetch(`https://api.boufet.com/api/orders/${activeJob.id}/driver-arrived-restaurant`, {
+      await fetch(`${API}/api/orders/${activeJob.id}/driver-arrived-restaurant`, {
         method: "POST",
         headers: driverHeaders(),
         body: JSON.stringify({ status: "driver_at_restaurant", arrived_at: new Date().toISOString() })
@@ -296,7 +340,7 @@ export const DriverApp = () => {
       if (waitIntervalRef.current) clearInterval(waitIntervalRef.current);
       const waitMinutes = Math.ceil(waitSeconds / 60);
       const waitFee = waitMinutes > 5 ? (waitMinutes - 5) * 0.50 : 0;
-      await fetch(`https://api.boufet.com/api/orders/${activeJob.id}/status`, {
+      await fetch(`${API}/api/orders/${activeJob.id}/status`, {
         method: "POST",
         headers: driverHeaders(),
         body: JSON.stringify({
@@ -309,7 +353,7 @@ export const DriverApp = () => {
     }
 
     if (status === "arrived-customer") {
-      await fetch(`https://api.boufet.com/api/orders/${activeJob.id}/status`, {
+      await fetch(`${API}/api/orders/${activeJob.id}/status`, {
         method: "POST",
         headers: driverHeaders(),
         body: JSON.stringify({ status: "arrived" })
@@ -317,7 +361,7 @@ export const DriverApp = () => {
     }
 
     if (status === "delivered") {
-      await fetch(`https://api.boufet.com/api/orders/${activeJob.id}/status`, {
+      await fetch(`${API}/api/orders/${activeJob.id}/status`, {
         method: "POST",
         headers: driverHeaders(),
         body: JSON.stringify({
@@ -325,7 +369,7 @@ export const DriverApp = () => {
           delivered_at: new Date().toISOString()
         })
       });
-      setEarnings(e => ({ ...e, today: Number(e.today || 0) + Number(activeJob.earnings || 0), trips: e.trips + 1 }));
+      loadAccount();
       setActiveJob(null);
     }
   };
@@ -358,12 +402,12 @@ export const DriverApp = () => {
             <motion.div initial={{ x: -300 }} animate={{ x: 0 }} exit={{ x: -300 }} transition={{ type: "spring", damping: 25 }}
               className={`fixed left-0 top-0 bottom-0 w-72 z-50 ${darkMode ? "bg-gray-900" : "bg-white"} shadow-2xl flex flex-col`}>
               <div className="p-6 pt-12 bg-gradient-to-br from-teal-700 to-teal-500">
-                <div className="w-16 h-16 rounded-full bg-white/20 flex items-center justify-center text-white font-bold text-2xl mb-3">JY</div>
-                <h2 className="text-white font-bold text-xl">Jose Y.</h2>
-                <div className="flex items-center gap-2 mt-1"><Award className="w-4 h-4 text-yellow-300" /><span className="text-teal-100 text-sm">Platinum Driver</span></div>
+                <div className="w-16 h-16 rounded-full bg-white/20 flex items-center justify-center text-white font-bold text-2xl mb-3">{`${(profile?.first_name || (user as any)?.first_name || "D").charAt(0)}${(profile?.last_name || "").charAt(0)}`.toUpperCase()}</div>
+                <h2 className="text-white font-bold text-xl">{[profile?.first_name || (user as any)?.first_name, profile?.last_name ? `${profile.last_name[0]}.` : ""].filter(Boolean).join(" ") || "Boufet Driver"}</h2>
+                <div className="flex items-center gap-2 mt-1"><Award className="w-4 h-4 text-yellow-300" /><span className="text-teal-100 text-sm">{tier ? `${tier.tier.charAt(0).toUpperCase()}${tier.tier.slice(1)} Driver` : "Driver"}</span></div>
               </div>
               <div className="flex-1 py-4">
-                {([["home","Home",Home],["schedule","Schedule",Calendar],["account","Account",User],["ratings","Ratings",Star],["earnings","Earnings",DollarSign],["preferences","Preferences",Settings]] as any[]).map(([screen,label,Icon]) => (
+                {([["home","Home",Home],["schedule","Schedule",Calendar],["account","Account",User],["ratings","Ratings",Star],["earnings","Earnings",DollarSign]] as any[]).map(([screen,label,Icon]) => (
                   <button key={screen} onClick={() => { setActiveScreen(screen); setMenuOpen(false); }}
                     className={`w-full flex items-center gap-4 px-6 py-4 ${activeScreen === screen ? "bg-teal-600/20 text-teal-400" : darkMode ? "text-gray-300 hover:bg-gray-800" : "text-gray-700 hover:bg-gray-100"}`}>
                     <Icon className="w-5 h-5" /><span className="font-medium">{label}</span>
@@ -377,7 +421,7 @@ export const DriverApp = () => {
                   <span className="font-medium">{darkMode ? "Light Mode" : "Dark Mode"}</span>
                   <Toggle value={darkMode} onChange={() => setDarkMode(!darkMode)} />
                 </button>
-                <button className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-red-400`}><LogOut className="w-5 h-5" /><span>Log out</span></button>
+                <button onClick={logout} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-red-400`}><LogOut className="w-5 h-5" /><span>Log out</span></button>
               </div>
             </motion.div>
           </>
@@ -389,8 +433,8 @@ export const DriverApp = () => {
         <button onClick={() => setMenuOpen(true)} className={`p-2 rounded-full ${darkMode ? "bg-gray-800" : "bg-gray-100"}`}><Menu className="w-5 h-5" /></button>
         <div className="text-center"><p className={`text-xs ${muted}`}>This week</p><p className="font-bold text-lg text-teal-400">${sf(earnings.week)}</p></div>
         <div className="flex gap-2">
-          <button className={`p-2 rounded-full ${darkMode ? "bg-gray-800" : "bg-gray-100"} relative`}><Bell className="w-5 h-5" /><span className="absolute top-1 right-1 w-2 h-2 bg-red-500 rounded-full" /></button>
-          <button className={`p-2 rounded-full ${darkMode ? "bg-gray-800" : "bg-gray-100"}`}><HelpCircle className="w-5 h-5" /></button>
+          <button aria-label="Notifications" onClick={() => setActiveScreen("account")} className={`p-2 rounded-full ${darkMode ? "bg-gray-800" : "bg-gray-100"} relative`}><Bell className="w-5 h-5" />{(!profile?.vehicle || !profile?.phone) && <span className="absolute top-1 right-1 w-2 h-2 bg-red-500 rounded-full" />}</button>
+          <a href="mailto:support@boufet.com?subject=Driver%20help" aria-label="Help" className={`p-2 rounded-full ${darkMode ? "bg-gray-800" : "bg-gray-100"}`}><HelpCircle className="w-5 h-5" /></a>
         </div>
       </div>
 
@@ -412,13 +456,19 @@ export const DriverApp = () => {
             </div>
           </div>
           <div className={`flex-1 ${darkMode ? "bg-gray-900" : "bg-white"} rounded-t-3xl -mt-4 z-10 shadow-2xl px-4 pt-5 pb-4 overflow-y-auto`}>
-            <button onClick={() => setIsOnline(!isOnline)}
+            {deactivated && (
+              <div className="mb-4"><DriverAccountStatus status="deactivated" driverId={user?.id} reason={(user as any)?.deactivation_reason} effectiveAt={(user as any)?.deactivated_at} appealStatus={(user as any)?.appeal_status} /></div>
+            )}
+            {!deactivated && profile && (!profile.vehicle || !profile.phone) && (
+              <button onClick={() => setActiveScreen("account")} className="w-full text-left mb-4 rounded-2xl border border-amber-500/50 bg-amber-500/10 p-4 text-sm"><span className="font-bold">Finish your profile:</span> add your {!profile.phone ? "phone number" : ""}{!profile.phone && !profile.vehicle ? " and " : ""}{!profile.vehicle ? "vehicle" : ""} so restaurants and customers can find you.</button>
+            )}
+            <button disabled={deactivated} onClick={() => setIsOnline(!isOnline)}
               className={`w-full py-4 rounded-2xl font-bold text-lg mb-4 ${isOnline ? "bg-gray-700 text-white" : "bg-teal-600 text-white shadow-lg shadow-teal-500/30"}`}>
               {isOnline ? "Go Offline" : "Go Online"}
             </button>
-              <ShiftTimer token={localStorage.getItem("boufet_token") || ""} province="BC" />           
+              <ShiftTimer token={token} province="BC" />           
  <div className="grid grid-cols-3 gap-3 mb-4">
-              {[["Today", `$${sf(earnings.today)}`, "text-teal-400"], ["Trips", `${earnings.trips}`, ""], ["Rating", `${earnings.rating}★`, "text-yellow-400"]].map(([label, val, color]) => (
+              {[["Today", `$${sf(earnings.today)}`, "text-teal-400"], ["Trips", `${earnings.trips}`, ""], ["Rating", profile?.stats.customer_rating != null ? `${profile.stats.customer_rating}★` : "New", "text-yellow-400"]].map(([label, val, color]) => (
                 <div key={label} className={`${darkMode ? "bg-gray-800" : "bg-gray-50"} rounded-2xl p-3 text-center`}>
                   <p className={`text-xs ${muted} mb-1`}>{label}</p><p className={`font-bold ${color}`}>{val}</p>
                 </div>
@@ -487,22 +537,14 @@ export const DriverApp = () => {
       {/* SCHEDULE */}
       {activeScreen === "schedule" && (
         <div className="flex-1 overflow-y-auto px-4 py-6">
-          <h1 className="text-2xl font-bold mb-6">Schedule</h1>
-          <div className={`${cardBg} border rounded-2xl p-4 mb-5`}>
-            <div className="grid grid-cols-7 text-center mb-2">{["Mo","Tu","We","Th","Fr","Sa","Su"].map(d => <p key={d} className={`text-xs ${muted}`}>{d}</p>)}</div>
-            <div className="grid grid-cols-7 text-center">{[4,5,6,7,8,9,10].map((d,i) => <button key={d} className={`w-9 h-9 mx-auto rounded-full flex items-center justify-center font-bold text-sm ${i===0?"bg-teal-600 text-white":darkMode?"text-gray-300 hover:bg-gray-800":"text-gray-700 hover:bg-gray-100"}`}>{d}</button>)}</div>
+          <h1 className="text-2xl font-bold mb-2">Schedule</h1>
+          <p className={`text-sm ${muted} mb-5`}>Reserved shifts are coming soon. For now, drive when you like: go online any time inside your zone.</p>
+          <div className={`${cardBg} border rounded-2xl p-5`}>
+            <p className={`text-xs ${muted} mb-1`}>Your zone</p>
+            <p className="font-bold text-lg mb-3">BC: Vancouver West</p>
+            <p className={`text-sm ${muted} mb-4`}>Busiest times are usually lunch (11:30–1:30) and dinner (5–9). The orange spots on the map show where orders come from most.</p>
+            <button onClick={() => setActiveScreen("home")} className="px-4 py-3 rounded-xl bg-teal-600 text-white font-bold text-sm">Go to the map</button>
           </div>
-          <div className={`flex ${darkMode?"bg-gray-800":"bg-gray-100"} rounded-xl p-1 mb-5`}>
-            <button className="flex-1 py-2 rounded-lg bg-teal-600 text-white font-bold text-sm">Available</button>
-            <button className={`flex-1 py-2 rounded-lg font-bold text-sm ${muted}`}>Scheduled</button>
-          </div>
-          {["BC: Vancouver West","BC: Vancouver Downtown","BC: Vancouver East","BC: Vancouver North"].map((zone,i) => (
-            <div key={zone} className={`${cardBg} border rounded-2xl p-4 mb-3`}>
-              <p className={`text-xs ${muted} mb-1`}>{zone}</p>
-              <p className="font-bold mb-3">May {4+i}, 9:00 PM – May {5+i}, 4:00 AM</p>
-              <button className="px-4 py-2 rounded-xl bg-teal-600 text-white font-bold text-sm">Reserve Shift</button>
-            </div>
-          ))}
         </div>
       )}
 
@@ -510,20 +552,12 @@ export const DriverApp = () => {
       {activeScreen === "earnings" && (
         <div className="flex-1 overflow-y-auto px-4 py-6">
           <h1 className="text-2xl font-bold mb-4">Earnings</h1>
-          <div className={`${cardBg} border rounded-2xl p-5 mb-4`}>
-            <p className={`text-xs ${muted}`}>Today</p><p className="text-3xl font-bold text-teal-400 mb-3">${sf(earnings.today)}</p>
-            <ResponsiveContainer width="100%" height={150}>
-              <AreaChart data={todayBreakdown}>
-                <defs><linearGradient id="teal" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#0d9488" stopOpacity={0.3}/><stop offset="95%" stopColor="#0d9488" stopOpacity={0}/></linearGradient></defs>
-                <CartesianGrid strokeDasharray="3 3" stroke={darkMode?"#374151":"#e5e7eb"} />
-                <XAxis dataKey="hour" stroke={darkMode?"#6b7280":"#9ca3af"} fontSize={11} /><YAxis stroke={darkMode?"#6b7280":"#9ca3af"} fontSize={11} />
-                <Tooltip contentStyle={{ background: darkMode?"#111827":"#fff", border:"1px solid #374151", borderRadius:12 }} />
-                <Area type="monotone" dataKey="earnings" stroke="#0d9488" fillOpacity={1} fill="url(#teal)" />
-              </AreaChart>
-            </ResponsiveContainer>
+          <div className={`${cardBg} border rounded-2xl p-5 mb-4 cursor-pointer`} onClick={() => setShowEarningsDetail("today")}>
+            <p className={`text-xs ${muted}`}>Today</p><p className="text-3xl font-bold text-teal-400">${sf(earnings.today)}</p>
+            <p className={`text-sm ${muted}`}>{earnings.trips} {earnings.trips === 1 ? "delivery" : "deliveries"} · tap for each order</p>
           </div>
           <div className={`${cardBg} border rounded-2xl p-5 mb-4`}>
-            <p className={`text-xs ${muted} mb-3`}>This Week — $${earnings.week}</p>
+            <p className={`text-xs ${muted} mb-3`}>Last 7 days — ${sf(earnings.week)}</p>
             <ResponsiveContainer width="100%" height={180}>
               <BarChart data={weeklyEarnings}>
                 <CartesianGrid strokeDasharray="3 3" stroke={darkMode?"#374151":"#e5e7eb"} />
@@ -534,13 +568,13 @@ export const DriverApp = () => {
             </ResponsiveContainer>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            {[["Base Pay","$62.50",""],["Tips","$25.00","text-teal-400"],["Peak Pay","$12.00","text-orange-400"],["Total",`$${sf(earnings.today)}`,"text-teal-400"]].map(([l,v,c])=>(
+            {[["Base + bonuses",`$${sf(weekBreakdown.base)}`,""],["Tips (100% yours)",`$${sf(weekBreakdown.tips)}`,"text-teal-400"],["Distance + top-ups",`$${sf(weekBreakdown.extras)}`,"text-orange-400"],["Total (7 days)",`$${sf(weekBreakdown.total)}`,"text-teal-400"]].map(([l,v,c])=>(
               <div key={l} className={`${cardBg} border rounded-2xl p-4 cursor-pointer`} onClick={() => setShowEarningsDetail("week")}><p className={`text-xs ${muted} mb-1`}>{l}</p><p className={`text-xl font-bold ${c}`}>{v}</p></div>
             ))}
           </div>
           {showEarningsDetail && (
             <EarningsDetail
-              token={localStorage.getItem("boufet_token") || ""}
+              token={token}
               period={showEarningsDetail as "today" | "week" | "month"}
               onClose={() => setShowEarningsDetail(null)}
             />
@@ -551,66 +585,38 @@ export const DriverApp = () => {
       {/* RATINGS */}
       {activeScreen === "ratings" && (
         <div className="flex-1 overflow-y-auto px-4 py-6">
-          <h1 className="text-2xl font-bold mb-4">Ratings & Rewards</h1>
+          <h1 className="text-2xl font-bold mb-4">Ratings & Level</h1>
           <div className="bg-gradient-to-r from-teal-700 to-teal-500 rounded-2xl p-5 mb-5 flex items-center justify-between">
-            <div><p className="text-teal-100 text-xs mb-1">Driver Rewards</p><p className="text-white font-bold text-2xl">Platinum Status</p></div>
+            <div>
+              <p className="text-teal-100 text-xs mb-1">Driver level</p>
+              <p className="text-white font-bold text-2xl">{tier ? `${tier.tier.charAt(0).toUpperCase()}${tier.tier.slice(1)}` : "Green"}</p>
+              {tier?.next_tier && <p className="text-teal-100 text-xs mt-1">{tier.deliveries_for_next} more deliveries (90 days) to reach {tier.next_tier.charAt(0).toUpperCase()}{tier.next_tier.slice(1)}</p>}
+            </div>
             <Award className="w-14 h-14 text-yellow-300" />
           </div>
           <div className={`${cardBg} border rounded-2xl mb-4`}>
-            <p className="font-bold px-5 pt-4 pb-2">Your Ratings</p>
-            {[["Acceptance Rate","95%"],["Completion Rate","100%"],["On-time Rate","76%"],["Customer Rating","4.92 ★"],["Deliveries (30 days)","287"],["Lifetime Deliveries","2,609"]].map(([l,v])=>(
+            <p className="font-bold px-5 pt-4 pb-2">Your numbers</p>
+            {([
+              ["Completion rate (30 days)", profile?.stats.completion_rate_30d == null ? "No deliveries yet" : `${profile.stats.completion_rate_30d}%`],
+              ["Customer rating", profile?.stats.customer_rating == null ? "Not rated yet" : `${profile.stats.customer_rating} ★`],
+              ["Deliveries (30 days)", String(profile?.stats.delivered_30d ?? 0)],
+              ["Deliveries (90 days)", String(tier?.deliveries_90d ?? 0)],
+              ["Lifetime deliveries", String(profile?.stats.delivered_total ?? 0)],
+            ] as [string, string][]).map(([l,v])=>(
               <div key={l} className={`flex justify-between items-center px-5 py-3 border-t ${darkMode?"border-gray-800":"border-gray-100"}`}>
-                <span className={`text-sm ${muted}`}>{l}</span><div className="flex items-center gap-2"><span className="font-bold text-sm">{v}</span><ChevronRight className={`w-4 h-4 ${muted}`} /></div>
+                <span className={`text-sm ${muted}`}>{l}</span><span className="font-bold text-sm">{v}</span>
               </div>
             ))}
           </div>
-          <div className={`${cardBg} border rounded-2xl`}>
-            <p className="font-bold px-5 pt-4 pb-2">Unlocked Perks</p>
-            {["Priority access to orders","Top priority for high-paying offers","Early scheduling access","VIP Driver Support"].map(p=>(
-              <div key={p} className={`flex justify-between items-center px-5 py-3 border-t ${darkMode?"border-gray-800":"border-gray-100"}`}>
-                <span className="text-sm">{p}</span><ChevronRight className={`w-4 h-4 ${muted}`} />
-              </div>
-            ))}
-          </div>
+          <p className={`text-xs ${muted}`}>Levels go Green, Silver, Gold, Platinum based on deliveries in the last 90 days. Levels drop slowly: at most one step per month.</p>
         </div>
       )}
 
       {/* ACCOUNT */}
       {activeScreen === "account" && (
         <div className="flex-1 overflow-y-auto px-4 py-6">
-          <h1 className="text-2xl font-bold mb-6">Account</h1>
-          {([["Profile",User],["Vehicle Management",Truck],["Account Data",BarChart2],["Safe Driving",Shield],["App Settings",Settings],["Help",HelpCircle]] as any[]).map(([label,Icon])=>(
-            <div key={label} className={`flex items-center justify-between px-4 py-4 border-b ${darkMode?"border-gray-800":"border-gray-100"}`}>
-              <div className="flex items-center gap-4"><Icon className={`w-5 h-5 ${muted}`} /><span className="font-medium">{label}</span></div>
-              <ChevronRight className={`w-4 h-4 ${muted}`} />
-            </div>
-          ))}
-          <button className="flex items-center gap-4 px-4 py-4 text-red-400"><LogOut className="w-5 h-5" /><span className="font-medium">Log out</span></button>
-        </div>
-      )}
-
-      {/* PREFERENCES */}
-      {activeScreen === "preferences" && (
-        <div className="flex-1 overflow-y-auto px-4 py-6">
-          <h1 className="text-2xl font-bold mb-2">Preferences</h1>
-          <p className={`text-sm ${muted} mb-6`}>Maximize the types of offers you receive</p>
-          {[
-            { key:"vapeDelivery", title:"Vape & Tobacco Delivery", desc:"Hand-deliver to 19+ customers after checking government ID. Required for Smoke2Snack orders." },
-            { key:"cashOnDelivery", title:"Cash on Delivery", desc:"Access more earning opportunities and keep all cash payments including tips." },
-          ].map(({ key, title, desc }) => (
-            <div key={key} className={`${cardBg} border rounded-2xl p-5 mb-4`}>
-              <div className="flex items-start justify-between">
-                <div className="flex-1 pr-4"><p className="font-bold mb-1">{title}</p><p className={`text-sm ${muted}`}>{desc}</p></div>
-                <Toggle value={(preferences as any)[key]} onChange={() => setPreferences(p => ({ ...p, [key]: !(p as any)[key] }))} />
-              </div>
-            </div>
-          ))}
-          <div className={`${cardBg} border rounded-2xl p-5`}>
-            <div className="flex items-center justify-between">
-              <div><p className="font-bold mb-1">Dark Mode</p><p className={`text-sm ${muted}`}>Switch between light and dark</p></div>
-              <Toggle value={darkMode} onChange={() => setDarkMode(!darkMode)} />
-            </div>
-          </div>
+          <DriverAccount darkMode={darkMode} setDarkMode={setDarkMode} token={token} profile={profile} onProfileChange={loadAccount}
+            lifetimeEarnings={earnings.lifetime} tier={tier} prefs={preferences} setPrefs={setPreferences} onLogout={logout} />
         </div>
       )}
 

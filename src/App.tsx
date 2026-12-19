@@ -17,6 +17,7 @@ const LoginPage = lazy(() => import('./pages/LoginPage').then((module) => ({ def
 const SignupPage = lazy(() => import('./pages/SignupPage').then((module) => ({ default: module.SignupPage })));
 const RestaurantDashboard = lazy(() => import('./pages/RestaurantDashboard').then((module) => ({ default: module.RestaurantDashboard })));
 const DriverDashboard = lazy(() => import('./pages/DriverDashboard').then((module) => ({ default: module.DriverDashboard })));
+const DriverApp = lazy(() => import('./pages/DriverApp').then((module) => ({ default: module.DriverApp })));
 const CGOCommandCenter = lazy(() => import('./pages/CGOCommandCenter').then((module) => ({ default: module.CGOCommandCenter })));
 const KDSDownload = lazy(() => import('./pages/KDSDownload').then((module) => ({ default: module.KDSDownload })));
 const RestaurantKDS = lazy(() => import('./pages/RestaurantKDS').then((module) => ({ default: module.RestaurantKDS })));
@@ -66,7 +67,8 @@ function AppInner() {
           <Route path="/orders" element={<OrderHistory />} />
           <Route path="/shop" element={<ShopDeliverPage />} />
           <Route path="/shop/orders/:id" element={<ShopOrderPage />} />
-          <Route path="/driver" element={<DriverDashboard />} />
+          <Route path="/driver" element={<DriverApp />} />
+          <Route path="/driver/classic" element={<DriverDashboard />} />
           <Route path="/driver/shopping" element={<DriverShoppingPage />} />
           <Route path="/driver/shopping/:id" element={<DriverShoppingPage />} />
           <Route path="/driver/signup" element={<DriverSignup />} />
